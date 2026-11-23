@@ -46,6 +46,8 @@ It is a single native C++ / wxWidgets process: the window is up in about 0.2 s, 
   credentials elsewhere, or run scripts. Each of these needs your approval once, stored with your
   Windows account rather than in the workspace.
 
+The [user guide](docs/USER_GUIDE.md) describes every feature, with screenshots.
+
 ## Install
 
 Download `watt-1.0.0-windows-x64.zip`, unzip it anywhere and run `watt.exe`. Nothing else needs
@@ -89,7 +91,7 @@ vcpkg set up:
 | `resources/icon` | Application icon and the script that draws it |
 | `packaging` | Windows distribution script, the end-user README and extra license texts |
 | `vcpkg` | vcpkg overlay port and triplet for the pinned libcurl build |
-| `docs` | Build guide |
+| `docs` | User guide (with screenshots in `docs/images`) and build guide |
 
 ## License
 
