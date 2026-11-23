@@ -694,6 +694,28 @@ TEST_CASE("inherit view: source, type and a masked token", "[http_editor][inheri
   CHECK(make_inherit_view(basic).summary() == "Basic auth from Collection: user bob");
 }
 
+TEST_CASE("inherit view: a Bearer header on a folder that sets no auth names that folder", "[http_editor][inherit]") {
+  // No level sets an auth type, so auth_from falls back to the collection; the token is the
+  // Orders folder's header, and the view must say so (and open that folder).
+  watt::EffectiveSettings e;
+  watt::SettingsOrigin coll{watt::SettingsOrigin::Level::Collection, "C:/ws", "Collection"};
+  watt::SettingsOrigin orders{watt::SettingsOrigin::Level::Folder, "C:/ws/Orders", "Orders"};
+  e.auth_from = coll;
+  e.headers.push_back({{"Accept", "application/json", "", true}, coll, false});
+  e.headers.push_back({{"Authorization", "Bearer abcdef0123456789", "", true}, orders, false});
+  InheritView v = make_inherit_view(e);
+  CHECK(v.type == "Bearer token");
+  CHECK(v.source == "Orders");
+  CHECK(v.source_folder == std::filesystem::path("C:/ws/Orders"));
+  CHECK(v.summary() == "Bearer token from Orders: token abcdef\xE2\x80\xA6" "6789");
+
+  e.headers[1] = {{"X-API-Key", "key0123456789", "", true}, orders, false};
+  v = make_inherit_view(e);
+  CHECK(v.type == "API key");
+  CHECK(v.source == "Orders");
+  CHECK(v.source_folder == std::filesystem::path("C:/ws/Orders"));
+}
+
 TEST_CASE("mask_secret and header bulk text", "[http_editor][inherit]") {
   CHECK(mask_secret("{{token}}") == "{{token}}");
   CHECK(mask_secret("short") == "*****");

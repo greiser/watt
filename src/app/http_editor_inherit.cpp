@@ -135,7 +135,7 @@ InheritView make_inherit_view(const EffectiveSettings& eff) {
     if (r.from.level == SettingsOrigin::Level::Request || !r.row.enabled || r.overridden) continue;
     const std::string name = clean_header_name(r.row.name);
     if (name.empty()) continue;
-    InheritView::Header h{name, r.row.value, r.from.label, false};
+    InheritView::Header h{name, r.row.value, r.from.label, false, r.from.folder};
     v.headers.push_back(std::move(h));
   }
   for (const auto& c : eff.asserts)
@@ -184,14 +184,16 @@ InheritView make_inherit_view(const EffectiveSettings& eff) {
         h.auth = true;
         v.type = "Bearer token";
         v.detail = "token " + mask_secret(std::string_view(h.value).substr(7));
-        if (!from_level || v.source.empty()) v.source = h.from;
+        v.source = h.from;  // the level that sends the header, not the one auth_from fell back to
+        v.source_folder = h.folder;
         break;
       }
       if (is_key_header(h.name)) {
         h.auth = true;
         v.type = "API key";
         v.detail = "header " + h.name + " = " + mask_secret(h.value);
-        if (!from_level || v.source.empty()) v.source = h.from;
+        v.source = h.from;
+        v.source_folder = h.folder;
         break;
       }
     }

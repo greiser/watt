@@ -41,6 +41,7 @@ struct InheritView {
   struct Header {
     std::string name, value, from;
     bool auth = false;  // the header carries the inherited auth (Bearer / API key)
+    std::filesystem::path folder;  // the folder that sets it (the collection: the workspace root)
   };
   std::vector<Header> headers;         // inherited, enabled, not replaced by a nearer folder
   struct Check {
