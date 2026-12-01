@@ -29,7 +29,9 @@ It is a single native C++ / wxWidgets process: the window is up in about 0.2 s, 
 - Workspaces are plain folders of JSON files, so they work with git. Requests inherit headers,
   auth, variables, assertions and scripts from their folder and collection.
 - Environments, with secret values encrypted for your Windows account.
-- Auth: Basic, Bearer, Digest, NTLM, Negotiate (Kerberos), AWS Signature v4 and OAuth 2.0.
+- Auth: Basic, Bearer, Digest, NTLM, Negotiate (Kerberos), AWS Signature v4 and OAuth 2.0
+  (client credentials, password, and authorization code with PKCE and a configurable redirect URI).
+  gRPC calls use OAuth 2.0 tokens too.
 - Assertions and captures without code. Pre-request and post-response scripts use the Postman
   (`pm.*`) and Bruno (`bru.*`) APIs.
 - Collection runner with data files, iterations, parallel load profiles and p50 to p99 latency.

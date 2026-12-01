@@ -466,11 +466,50 @@ table so you can change it.
 | **Negotiate (Kerberos)** | Kerberos or SPNEGO. Leave user and password empty to use your Windows logon. |
 | **AWS Signature v4** | Signs the request with an access key, secret key, optional session token, region and service. |
 
-**OAuth 2.0** supports the client credentials, password and authorization code grants. The
-authorization code grant opens your browser, uses PKCE, and listens for the redirect on
-`127.0.0.1`. Fill in the token URL, client ID and secret, scope, audience and the other fields as
-needed. **Get new token** fetches a token now; **Clear token** forgets it. Tokens are kept in memory
-only, per workspace and environment, and are refreshed automatically when they expire.
+#### OAuth 2.0
+
+![OAuth 2.0 with the authorization code grant](images/auth-oauth2.png)
+
+**OAuth 2.0** supports the client credentials, password and authorization code grants. Each grant
+shows only the fields it uses:
+
+| Field | Meaning |
+|---|---|
+| **Grant** | Client credentials, Password, or Authorization code (browser). |
+| **Token URL** | The provider's token endpoint. |
+| **Auth URL** | The sign-in page (authorization code only). |
+| **Redirect URI** | Where the provider sends your browser back after you sign in (authorization code only). See below. |
+| **Use PKCE** | Sends an S256 code challenge (RFC 7636). On by default; turn it off only for a server that rejects it. |
+| **Client ID**, **Client secret** | The app registered with the provider. The secret may be empty for a public client that uses PKCE. |
+| **Username**, **Password** | The password grant only. |
+| **Scope**, **Audience** | Optional. Audience is used by Auth0 and some other providers. |
+| **Client auth** | How the client ID and secret reach the token URL: a Basic auth header or form fields in the body. |
+| **Add token to** | A header (with the **Header prefix**, `Bearer` by default) or a query parameter. |
+| **Refresh** | Use the refresh token when the access token has expired. |
+
+**Get new token** fetches a token now; **Clear token** forgets it. The line under the buttons says
+whether a token is cached and for how long it is valid. Tokens are kept in memory only, per
+workspace and environment, and are refreshed automatically when they expire. Sending a request
+gets a token first when there is none; the authorization code grant is the exception, because it
+needs you to sign in: click **Get new token** first.
+
+**The redirect URI.** For the authorization code grant, watt opens the sign-in page in your
+browser and listens on your own computer for the provider to send the browser back with a code.
+The redirect URI must therefore be a loopback `http://` address: `127.0.0.1`, `localhost` or
+`[::1]`, with an optional port and path, such as `http://127.0.0.1:8765/callback`.
+
+- **Empty** (the default): watt listens on `http://127.0.0.1:<a free port>/callback`, a different
+  port each time. Providers that follow RFC 8252 and accept any loopback port, such as Microsoft
+  Entra ID and Google, work this way.
+- **A fixed port:** most other providers (Auth0, Okta, Keycloak, GitHub and many in-house servers)
+  accept only the exact redirect URI registered for the app. Enter that URI here and register the
+  same one with the provider.
+
+While watt waits for the browser, the status line shows the exact redirect URI it is listening
+on, so you can copy it into the provider's settings. A redirect URI that cannot be received here
+is flagged as you type, and the sign-in does not start:
+
+![A redirect URI that cannot be received](images/oauth-redirect-error.png)
 
 Keep passwords, tokens and keys in secret environment variables, for example `{{apiToken}}`.
 
@@ -574,7 +613,7 @@ Every response shows how long it took, phase by phase. The phases add up exactly
 | Phase | Meaning |
 |---|---|
 | Pre-script | The pre-request script, before the request was built. |
-| Auth / token | Getting an OAuth 2.0 token, when one was needed. |
+| Auth / token | Getting an OAuth 2.0 token (cached, refreshed or requested), for HTTP and gRPC. |
 | Prepare | watt's own setup of the request. |
 | Queue | From your click to the start of network activity. |
 | Redirects | Every followed redirect. Click the row to see each hop. |
@@ -832,7 +871,7 @@ inherits:
 
 | Setting | How it combines |
 |---|---|
-| **Auth** | A request whose auth is *Inherit from parent* uses the nearest folder's auth, else the collection's. |
+| **Auth** | A request whose auth is *Inherit from parent* uses the nearest folder's auth, else the collection's. OAuth 2.0 here has the same fields as on a request, including the redirect URI and PKCE. gRPC requests inherit it too (see [gRPC auth](#auth-1)). |
 | **Headers** | Sent with every request below. A request's own header of the same name wins. |
 | **Variables** | Above the environment, below runtime variables. The nearest folder wins. |
 | **Assertions** | Checked on every response below, next to the request's own. |
@@ -900,7 +939,40 @@ Edit it as JSON:
 ![View proto](images/grpc-view-proto.png)
 
 **Metadata** holds the request headers sent with every call and with reflection. Keys ending in
-`-bin` take base64 values.
+`-bin` take base64 values. A fixed bearer token or API key is a metadata row, for example
+`authorization: Bearer {{apiToken}}`.
+
+### Auth
+
+The **Auth** tab sets how a gRPC call authenticates:
+
+![gRPC Auth tab with OAuth 2.0](images/grpc-auth.png)
+
+| Type | What is sent |
+|---|---|
+| **Inherit from parent** | The auth of the nearest folder that sets one, else the collection's. This is the default for new gRPC requests. The tab says what applies and where it comes from. |
+| **No auth** | Nothing, even if a folder sets auth. Folder headers still go out as metadata. |
+| **OAuth 2.0** | An access token, sent as `authorization: <prefix> <token>` metadata. |
+
+OAuth 2.0 works as on the HTTP Auth tab (see [OAuth 2.0](#oauth-20)): the same grants and fields,
+including the redirect URI and PKCE, and the same **Get new token** and **Clear token** buttons.
+The token always goes in metadata (there is no query parameter in gRPC), and it is also sent with
+the server reflection request. Each call gets a valid token first: from the cache, by refreshing
+it, or with a new token request. The response's timing shows that step as **Auth / token**:
+
+![A gRPC call with an OAuth 2.0 token](images/grpc-oauth-response.png)
+
+What gRPC takes from the folders and the collection:
+
+- **OAuth 2.0** and **Basic auth** become `authorization` metadata.
+- A folder's **Bearer token** or **API key** is a header, so it is sent as metadata like every
+  other folder header.
+- **Digest**, **NTLM**, **Negotiate** and **AWS Signature v4** answer HTTP challenges or sign the
+  HTTP request, so they cannot apply to gRPC. The Auth tab says so, and the call goes without
+  auth.
+
+An `authorization` row of the request's own on the Metadata tab always wins: watt then adds no
+token. The collection runner and `watt --run` get tokens for gRPC calls the same way.
 
 **Options:**
 
@@ -1191,7 +1263,7 @@ Click **Import** at the top of the sidebar, or right-click a folder and choose *
 
 | Source | What is imported |
 |---|---|
-| **Postman collection (v2.0 / v2.1)** | Requests, folders, auth (basic, bearer, API key, digest, NTLM, AWS v4, OAuth 2.0), collection and folder variables, scripts. Postman environment files are accepted too. |
+| **Postman collection (v2.0 / v2.1)** | Requests, folders, auth (basic, bearer, API key, digest, NTLM, AWS v4, OAuth 2.0), collection and folder variables, scripts. Postman environment files are accepted too. An OAuth 2.0 redirect URI is kept when it is a loopback address; Postman's own callback (`https://oauth.pstmn.io/v1/callback`) cannot be received by watt, so it is dropped and the default is used. |
 | **Insomnia export (v4 JSON)** | Requests, folders and environments. |
 | **Bruno collection folder** | Requests, folders and environments. Choose the folder that holds `bruno.json`. |
 | **OpenAPI 3 / Swagger (JSON or YAML)** | One request per operation, in folders by tag. Swagger 2 is supported. |
@@ -1217,7 +1289,8 @@ deleted.
 ### Exporting
 
 - Right-click a folder or the collection and choose **Export as Postman collection…** to save a
-  Postman v2.1 collection. gRPC requests are left out.
+  Postman v2.1 collection. OAuth 2.0 settings are exported in full, including the redirect URI,
+  PKCE, audience, client authentication and where the token goes. gRPC requests are left out.
 - **Copy as cURL** (sidebar) or **Copy as** (request editor) copies a request as a command line or
   code. **Copy folder as cURL** copies a whole folder.
 - **Copy as grpcurl** copies a gRPC call.
@@ -1386,6 +1459,16 @@ dialog.
 **A gRPC schema does not load.** Check the address and whether the server uses TLS: the status line
 suggests switching between **Plaintext** and **TLS** when the handshake fails. If the server has no
 reflection, choose **.proto files** and add the files and their import paths.
+
+**The sign-in page says the redirect URI does not match** (`redirect_uri_mismatch`, "invalid
+redirect URI"). The provider accepts only the exact redirect URI registered for the app. Set the
+**Redirect URI** on the Auth tab to a fixed loopback address, such as
+`http://127.0.0.1:8765/callback`, and register the same URI with the provider. The status line
+shows the URI watt listened on during the last attempt.
+
+**"OAuth 2.0: … authorize first".** A request with the authorization code grant needs you to sign
+in once: click **Get new token** on its Auth tab. `watt --run` cannot open a browser, and tokens are
+never written to disk, so automated runs need the client credentials or password grant.
 
 **gRPC-Web: "no client or bidi streaming".** gRPC-Web supports only unary and server streaming
 calls. Turn **gRPC-Web** off to call the server directly. If the address is a native gRPC port,
