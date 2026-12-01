@@ -65,6 +65,7 @@
 #include <thread>
 
 #include "app/autocomp_guard.h"
+#include "app/grpc_editor_auth.h"
 #include "app/grpc_editor_tree.h"
 #include "app/grpc_editor_util.h"
 #include "app/grpc_editor_widgets.h"
@@ -436,6 +437,8 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
       opt_t_.insecure_skip_verify = lt.skip_verify;
     }
     opt_o_ = r.grpc_opts;
+    if (auth_) auth_->set(r.auth);
+    update_auth_badge();
     for (Pem& pm : pem_) pm.from.clear();
     push_options();
     set_metadata(r.grpc_opts.metadata);
@@ -490,6 +493,7 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
 
   void set_in_flight(bool f) override {
     in_flight_ = f;
+    if (!f && auth_) auth_->refresh();  // the call may have fetched or refreshed a token
     if (f && interactive()) {
       std::fill(sent_.begin(), sent_.end(), static_cast<char>(0));
       refresh_message_list();
@@ -913,14 +917,17 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
     rsz->Add(head, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
     tabs_ = new TabStrip(right_);
-    tabs_->set_tabs({"Message", "Metadata", "Options"});
+    tabs_->set_tabs({"Message", "Metadata", "Auth", "Options"});
     book_ = new wxSimplebook(right_, wxID_ANY);
     book_->AddPage(build_message_page(book_), "Message", true);
     md_holder_ = new wxPanel(book_);
     md_holder_->SetSizer(new wxBoxSizer(wxVERTICAL));
+    auth_holder_ = new wxPanel(book_);
+    auth_holder_->SetSizer(new wxBoxSizer(wxVERTICAL));
     opt_holder_ = new wxPanel(book_);
     opt_holder_->SetSizer(new wxBoxSizer(wxVERTICAL));
     book_->AddPage(md_holder_, "Metadata");
+    book_->AddPage(auth_holder_, "Auth");
     book_->AddPage(opt_holder_, "Options");
     rsz->Add(tabs_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
     rsz->Add(book_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(6));
@@ -1368,7 +1375,24 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
       md_holder_->GetSizer()->Add(build_metadata_page(md_holder_), 1, wxEXPAND);
       set_metadata(md_model_);
       md_holder_->Layout();
-    } else if (i == 2 && !opt_page_built_) {
+    } else if (i == kAuthPage && !auth_) {
+      wxWindowUpdateLocker lock(auth_holder_);
+      auth_ = new GrpcAuthPanel(auth_holder_);
+      auth_->workspace = [this] { return host_->workspace(); };
+      auth_->request = [this] {
+        SavedRequest r = base_;
+        store_fields(r);
+        r.file = host_->inherit_file();
+        return r;
+      };
+      auth_->on_change = [this] {
+        update_auth_badge();
+        changed();
+      };
+      auth_->set(base_.auth);
+      auth_holder_->GetSizer()->Add(auth_, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(4));
+      auth_holder_->Layout();
+    } else if (i == kOptionsPage && !opt_page_built_) {
       wxWindowUpdateLocker lock(opt_holder_);
       while (!build_options_step()) {
       }
@@ -1625,7 +1649,16 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
   }
 
   // The workspace opened or the environment changed: {{var}} colors of the address follow.
-  void vars_changed() override { colour_addr_vars(); }
+  void vars_changed() override {
+    colour_addr_vars();
+    if (auth_) auth_->refresh();
+  }
+
+  // The Auth tab's badge: a dot when the request has auth of its own (OAuth 2.0).
+  void update_auth_badge() {
+    const HttpAuth::Type ty = auth_ ? auth_->get().type : base_.auth.type;
+    tabs_->set_badge(kAuthPage, ty == HttpAuth::Type::OAuth2 ? wxString::FromUTF8("\xE2\x97\x8F") : wxString());
+  }
 
   // {{name}} spans of the address in the var colors (resolved with the request's folders, as
   // the send does), the resolved address as the tooltip. A few SetStyle calls on a short string.
@@ -1663,6 +1696,7 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
   // Everything but the body.
   void store_fields(SavedRequest& r) const {
     store_head(r);
+    r.auth = auth_ ? auth_->get() : base_.auth;
     const GrpcTarget& t = opt_t_;
     r.grpc_target.authority = t.authority;
     r.grpc_target.insecure_skip_verify = t.insecure_skip_verify;
@@ -2262,7 +2296,7 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
     if (t.connect_timeout_ms > 0 || t.keepalive_ms > 0 || t.max_message_bytes > 0 || !t.user_agent.empty() ||
         !t.server_name.empty())
       add("channel");
-    tabs_->set_badge(2, badge, warn || (tls && t.insecure_skip_verify));
+    tabs_->set_badge(kOptionsPage, badge, warn || (tls && t.insecure_skip_verify));
   }
 
   void hide_schema_pane() {
@@ -3589,6 +3623,9 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
   Metadata md_model_;
   bool opt_page_built_ = false;
   wxPanel* opt_holder_ = nullptr;
+  static constexpr size_t kAuthPage = 2, kOptionsPage = 3;
+  wxPanel* auth_holder_ = nullptr;
+  GrpcAuthPanel* auth_ = nullptr;  // built when the Auth tab is first shown
   wxScrolledWindow* opt_page_ = nullptr;  // the Options page while it is built in slices
   wxFlexGridSizer* opt_grid_ = nullptr;
   int opt_stage_ = 0;

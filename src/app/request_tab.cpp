@@ -2151,7 +2151,9 @@ void RequestTab::send_grpc(Clock::time_point click) {
   Workspace* ws = ctx_.workspace ? ctx_.workspace() : nullptr;
   auto rq_p = std::make_shared<SavedRequest>(for_inheritance(req_));  // inherits as send_http's
   const SavedRequest& rq = *rq_p;
-  const bool grpc_inherited = ws && ws->has_inherited_settings(rq);  // folder metadata / vars
+  // Folder metadata / vars / auth, or the request's own OAuth 2.0: resolved on the worker.
+  const bool grpc_inherited =
+      ws && (ws->has_inherited_settings(rq) || rq.auth.type == HttpAuth::Type::OAuth2);
   if (ws && (grpc_has_vars(rq) || grpc_inherited)) {
     const bool prompted = !ws->blocked_env_vars(rq).empty();
     if (std::string err; !confirm_env_vars(*ws, rq, this, &err)) {
@@ -2179,7 +2181,20 @@ void RequestTab::send_grpc(Clock::time_point click) {
   w->push([w, gen, click, saved, wsc, interactive, grpc = ctx_.grpc, grpc_inherited] {
     if (w->is_cancelled(gen)) return;
     auto client = grpc();  // first use starts the engine: on the worker, not the UI thread
-    const SavedRequest r = wsc && (grpc_has_vars(*saved) || grpc_inherited) ? wsc->expanded(*saved) : *saved;
+    SavedRequest r = wsc && (grpc_has_vars(*saved) || grpc_inherited) ? wsc->expanded(*saved) : *saved;
+    // OAuth 2.0 / Basic (own or inherited) as authorization metadata. The token step runs here,
+    // timed: it is inside the queue time below, and the response shows it as its own phase.
+    double token_ms = 0;
+    if (wsc && grpc_inherited) {
+      OAuth2Result tok;
+      std::string err;
+      const bool ok = grpc_apply_auth(*wsc, *saved, r, OAuth2Hooks{}, &tok, &err);
+      token_ms = tok.elapsed_ms;
+      if (!ok) {
+        w->post([gen, err](RequestTab& t) { t.on_error(gen, "Not sent: " + err); });
+        return;
+      }
+    }
     const auto start = Clock::now();
     const double ui_queue = ms_between(click, start);
     std::shared_ptr<GrpcCall> call(client->start_call(
@@ -2235,6 +2250,7 @@ void RequestTab::send_grpc(Clock::time_point click) {
     }
     resp->timing.queue_ms += ui_queue;
     resp->timing.total_ms += ui_queue;
+    resp->token_ms = std::clamp(token_ms, 0.0, resp->timing.queue_ms);
     std::shared_ptr<const GrpcResponse> cresp = resp;
     w->post([gen, cresp](RequestTab& t) { t.on_grpc_done(gen, cresp); });
 
@@ -2435,6 +2451,23 @@ void RequestTab::load_schema_now(const SavedRequest& r) {
   // point it at \\attacker\share\x.proto (NTLM hash leak) or any local file. Paths outside the
   // workspace need the user's approval first; nothing outside is touched before that.
   auto req = std::make_shared<SavedRequest>(ws ? ws->expanded(r) : r);
+  // A server that wants auth for reflection too: an OAuth 2.0 token this session already has
+  // (opening a request never fetches one), or Basic. A send then adds it to the call as well.
+  if (ws && r.proto_files.empty() && r.kind == RequestKind::Grpc) {
+    SavedRequest probe = *req;
+    if (probe.auth.type == HttpAuth::Type::OAuth2) {
+      const auto tok = oauth2_cached_token(*ws, for_inheritance(r));
+      const long long now =
+          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      if (!tok || !tok->valid(now)) probe.auth.type = HttpAuth::Type::None;  // nothing to add
+    }
+    // grpc_apply_auth() adds nothing when the metadata already has an authorization row.
+    const size_t had = probe.grpc_opts.metadata.size();
+    if ((probe.auth.type == HttpAuth::Type::OAuth2 || probe.basic_auth.enabled) &&
+        grpc_apply_auth(*ws, for_inheritance(r), probe, OAuth2Hooks{}, nullptr, nullptr))
+      for (size_t i = had; i < probe.grpc_opts.metadata.size(); ++i)
+        req->grpc_opts.reflect_metadata.push_back(probe.grpc_opts.metadata[i]);
+  }
   if (ws && !r.proto_files.empty()) {
     Workspace::SchemaPlan plan = ws->schema_plan(r);
     if (!plan.invalid.empty()) {

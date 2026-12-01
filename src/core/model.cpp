@@ -37,7 +37,8 @@
 //               body? | body_base64?, timeout_ms,
 //               follow_redirects, verify_tls, http_version, fresh_connection, body_file? },
 //     "grpc": { address, tls, insecure_skip_verify, authority, root_cert_pem, method, body,
-//               deadline_ms, metadata: [[k, v], ...], proto_files, import_dirs } }
+//               deadline_ms, metadata: [[k, v], ...], proto_files, import_dirs,
+//               auth_scheme? (a gRPC request's own auth: inherit | oauth2, as http's) } }
 //   Only the section matching "kind" is always written; the other one only if it is not all
 //   defaults. The HTTP settings (timeout_ms ... fresh_connection) are written only when not
 //   HttpRequest's defaults. Multi-line bodies are stored as an array of lines so a one-line
@@ -358,6 +359,8 @@ Value http_section(const HttpRequest& h, Alloc& a, bool lines, size_t body_cap) 
   return o;
 }
 
+Value auth_scheme_value(const HttpAuth& x, Alloc& a);
+
 Value grpc_section(const SavedRequest& r, Alloc& a, bool lines, size_t body_cap) {
   Value o(rapidjson::kObjectType);
   o.AddMember("address", jstr(r.grpc_target.address, a), a);
@@ -374,6 +377,9 @@ Value grpc_section(const SavedRequest& r, Alloc& a, bool lines, size_t body_cap)
   o.AddMember("metadata", pairs_value(r.grpc_opts.metadata, a), a);
   o.AddMember("proto_files", strings_value(r.proto_files, a), a);
   o.AddMember("import_dirs", strings_value(r.import_dirs, a), a);
+  // A gRPC request's auth (Inherit / OAuth 2.0) lives here, not in an otherwise unused "http".
+  if (r.kind == RequestKind::Grpc && r.auth.type != HttpAuth::Type::None)
+    o.AddMember("auth_scheme", auth_scheme_value(r.auth, a), a);
   return o;
 }
 
@@ -833,7 +839,8 @@ Value request_value(const SavedRequest& r, Alloc& a, bool lines, size_t body_cap
     auth.AddMember("password", jstr(ba.password, a), a);
     http.AddMember("auth", auth, a);
   }
-  if (r.auth.type != HttpAuth::Type::None) http.AddMember("auth_scheme", auth_scheme_value(r.auth, a), a);
+  if (r.auth.type != HttpAuth::Type::None && r.kind != RequestKind::Grpc)
+    http.AddMember("auth_scheme", auth_scheme_value(r.auth, a), a);
   if (const NetworkSettings n = with_http_options(r.network, r.http); !n.empty())
     http.AddMember("network", network_value(n, a), a);
   if (r.kind != RequestKind::Grpc || detail::json_compact(http) != default_http_json())
@@ -919,6 +926,7 @@ void request_from_value(const Value& o, SavedRequest& r) {
     r.grpc_opts.metadata = pairs_from(*g, "metadata");
     r.proto_files = strings_from(*g, "proto_files");
     r.import_dirs = strings_from(*g, "import_dirs");
+    if (const Value* sch = get_obj(*g, "auth_scheme"); sch && r.kind == RequestKind::Grpc) auth_scheme_from(*sch, r.auth);
   }
   r.asserts = asserts_from(o);
   if (const Value* cs = get_arr(o, "captures"))

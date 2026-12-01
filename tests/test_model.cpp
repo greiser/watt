@@ -3337,3 +3337,45 @@ TEST_CASE("open + full tree in a new process", "[.treebench]") {
   count(count, n);
   std::printf("open + tree(-1): %.1f ms, %zu badges\n", ms, badges);
 }
+
+TEST_CASE("a gRPC request's auth is saved in its grpc section and read back", "[workspace][grpc][oauth2]") {
+  TempDir d;
+  Workspace ws = Workspace::create(d.path);
+  SavedRequest r = ws.new_request(RequestKind::Grpc, "Say", d.path);
+  r.grpc_target.address = "127.0.0.1:50051";
+  r.grpc_method = "/watt.test.Echo/Say";
+  CHECK(r.auth.type == HttpAuth::Type::Inherit);
+  REQUIRE(ws.save_request(r));
+  std::string text = slurp(r.file);
+  CHECK(text.find("\"http\"") == std::string::npos);  // no otherwise unused http section
+  CHECK(text.find("\"auth_scheme\"") != std::string::npos);
+  auto back = ws.load_request(r.file);
+  REQUIRE(back);
+  CHECK(back->auth.type == HttpAuth::Type::Inherit);
+
+  r.auth.type = HttpAuth::Type::OAuth2;
+  r.auth.oauth2.grant = OAuth2Config::Grant::AuthorizationCode;
+  r.auth.oauth2.token_url = "https://id.example.com/token";
+  r.auth.oauth2.auth_url = "https://id.example.com/authorize";
+  r.auth.oauth2.redirect_uri = "http://127.0.0.1:8765/callback";
+  r.auth.oauth2.pkce = false;
+  REQUIRE(ws.save_request(r));
+  back = ws.load_request(r.file);
+  REQUIRE(back);
+  CHECK(back->auth.type == HttpAuth::Type::OAuth2);
+  CHECK(back->auth.oauth2.redirect_uri == "http://127.0.0.1:8765/callback");
+  CHECK_FALSE(back->auth.oauth2.pkce);
+  CHECK(back->auth.oauth2.grant == OAuth2Config::Grant::AuthorizationCode);
+
+  // No auth: nothing written, as before (existing gRPC files keep their bytes).
+  r.auth = HttpAuth{};
+  REQUIRE(ws.save_request(r));
+  text = slurp(r.file);
+  CHECK(text.find("auth_scheme") == std::string::npos);
+  // A file written by 1.0.0 (the auth in "http") still loads its auth.
+  spit(r.file, R"({"version":1,"id":"g1","name":"Say","kind":"grpc","http":{"method":"GET","url":"","auth_scheme":{"type":"inherit"}},
+    "grpc":{"address":"127.0.0.1:50051","tls":false,"method":"/watt.test.Echo/Say","body":"{}","metadata":[]}})");
+  back = ws.load_request(r.file);
+  REQUIRE(back);
+  CHECK(back->auth.type == HttpAuth::Type::Inherit);
+}

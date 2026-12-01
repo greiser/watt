@@ -1795,3 +1795,57 @@ TEST_CASE("import order is stored in the workspace and survives a copy", "[sideb
   }
   fs::remove_all(dir2, ec);
 }
+
+TEST_CASE("Postman export and import keep the OAuth 2.0 redirect URI, PKCE and token options", "[sidebar][import][oauth2]") {
+  TempWs t;
+  fs::create_directories(t.dir / "api");
+  SavedRequest r;
+  r.kind = RequestKind::Http;
+  r.name = "Me";
+  r.http.method = "GET";
+  r.http.url = "https://api.example.com/me";
+  r.file = t.dir / "api" / "me.req.json";
+  OAuth2Config& o = r.auth.oauth2;
+  r.auth.type = HttpAuth::Type::OAuth2;
+  o.grant = OAuth2Config::Grant::AuthorizationCode;
+  o.auth_url = "https://id.example.com/authorize";
+  o.token_url = "https://id.example.com/token";
+  o.redirect_uri = "http://127.0.0.1:8765/callback";
+  o.client_id = "app";
+  o.audience = "https://api.example.com";
+  o.client_auth = OAuth2Config::ClientAuth::Body;
+  o.add_to = OAuth2Config::AddTo::Query;
+  o.query_param = "access_token";
+  o.header_prefix = "Token";
+  for (const bool pkce : {true, false}) {
+    o.pkce = pkce;
+    REQUIRE(t.ws.save_request(r));
+    const ExportResult ex = export_postman(t.ws, t.dir / "api", "api");
+    CHECK(ex.text.find(pkce ? "authorization_code_with_pkce" : "\"authorization_code\"") != std::string::npos);
+    std::string err;
+    auto back = parse_collection_text(ex.text, &err);
+    INFO(err);
+    REQUIRE(back);
+    REQUIRE(back->root.requests.size() == 1);
+    const OAuth2Config& b = back->root.requests[0].auth.oauth2;
+    CHECK(back->root.requests[0].auth.type == HttpAuth::Type::OAuth2);
+    CHECK(b.grant == OAuth2Config::Grant::AuthorizationCode);
+    CHECK(b.redirect_uri == o.redirect_uri);
+    CHECK(b.pkce == pkce);
+    CHECK(b.audience == o.audience);
+    CHECK(b.client_auth == OAuth2Config::ClientAuth::Body);
+    CHECK(b.add_to == OAuth2Config::AddTo::Query);
+    CHECK(b.header_prefix == "Token");
+  }
+  // Postman's own callback cannot be received here: dropped, so the default free port is used.
+  const char* coll = R"({"info":{"name":"p","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+    "item":[{"name":"r","request":{"method":"GET","url":"http://a/","auth":{"type":"oauth2","oauth2":[
+      {"key":"grant_type","value":"authorization_code"},{"key":"redirect_uri","value":"https://oauth.pstmn.io/v1/callback"},
+      {"key":"authUrl","value":"https://id/authorize"},{"key":"accessTokenUrl","value":"https://id/token"}]}}}]})";
+  std::string err;
+  auto p = parse_collection_text(coll, &err);
+  REQUIRE(p);
+  REQUIRE(p->root.requests.size() == 1);
+  CHECK(p->root.requests[0].auth.oauth2.redirect_uri.empty());
+  CHECK_FALSE(p->root.requests[0].auth.oauth2.pkce);  // Postman's plain authorization_code grant
+}

@@ -378,6 +378,7 @@ bool authorization_code(const TokenCall& call, OAuth2Token& t, std::string& err)
                                     : reinterpret_cast<sockaddr_in*>(&ss)->sin_port);
   const std::string redirect_uri =
       c.redirect_uri.empty() ? "http://127.0.0.1:" + std::to_string(port) + rd.path : c.redirect_uri;
+  if (call.hooks.on_listening) call.hooks.on_listening(redirect_uri);
 
   const std::string state = crypto::base64(crypto::random_bytes(16), true, false);
   const std::string verifier = c.pkce ? pkce_verifier() : std::string{};
@@ -515,6 +516,60 @@ bool is_safe_http_url(const std::string& url) {
     if (c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '`') return false;
   }
   return true;
+}
+
+const char* grpc_auth_unsupported(int type) {
+  switch (static_cast<HttpAuth::Type>(type)) {
+    case HttpAuth::Type::Digest: return "Digest";
+    case HttpAuth::Type::Ntlm: return "NTLM";
+    case HttpAuth::Type::Negotiate: return "Negotiate";
+    case HttpAuth::Type::AwsSigV4: return "AWS Signature v4";
+    default: return "";
+  }
+}
+
+bool grpc_apply_auth(const Workspace& ws, const SavedRequest& r, SavedRequest& x, const OAuth2Hooks& hooks,
+                     OAuth2Result* token, std::string* err) {
+  auto has_auth = [](const Metadata& md) {
+    for (const auto& kv : md) {
+      std::string k;
+      for (char c : kv.first) k.push_back(lower(c));
+      if (k == "authorization") return true;
+    }
+    return false;
+  };
+  if (has_auth(x.grpc_opts.metadata) || has_auth(x.grpc_opts.rpc_metadata)) return true;
+  if (x.auth.type == HttpAuth::Type::OAuth2) {
+    const OAuth2Result t = oauth2_get_token(ws, r, hooks);
+    if (token) *token = t;
+    if (!t.ok) {
+      if (err) *err = "OAuth 2.0: " + t.error;
+      return false;
+    }
+    const std::string& v = t.token.access_token;
+    if (v.find_first_of("\r\n") != std::string::npos) {
+      if (err) *err = "OAuth 2.0: the token holds a line break and cannot be sent as metadata";
+      return false;
+    }
+    std::string prefix = x.auth.oauth2.header_prefix;
+    while (!prefix.empty() && (prefix.back() == ' ' || prefix.back() == '\t')) prefix.pop_back();
+    while (!prefix.empty() && (prefix.front() == ' ' || prefix.front() == '\t')) prefix.erase(0, 1);
+    if (prefix.empty()) prefix = "Bearer";
+    x.grpc_opts.metadata.emplace_back("authorization", prefix + " " + v);
+    return true;
+  }
+  if (x.auth.type == HttpAuth::Type::None && x.basic_auth.enabled)
+    x.grpc_opts.metadata.emplace_back("authorization",
+                                      "Basic " + crypto::base64(x.basic_auth.user + ":" + x.basic_auth.password));
+  return true;
+}
+
+bool oauth2_redirect_ok(const std::string& uri, std::string* err) {
+  Redirect r;
+  std::string e;
+  const bool ok = parse_redirect(uri, r, e);
+  if (err) *err = ok ? std::string() : e;
+  return ok;
 }
 
 std::string pkce_verifier() {

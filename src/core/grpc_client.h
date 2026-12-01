@@ -109,6 +109,9 @@ struct GrpcResponse {
   // request was already in flight by then, and reflect_ms runs from READY to the schema.
   Timing timing;
   double reflect_ms = 0;        // auto-reflection before the call (also inside timing.total_ms)
+  // The OAuth 2.0 token step before the call (inside timing.queue_ms). The engine never sets
+  // this; the caller that fetched the token does.
+  double token_ms = 0;
   // What the channel dials after watt's own name resolution, as a gRPC target URI
   // ("ipv4:127.0.0.1:50051", "ipv4:a:443,b:443" for several addresses, "dns:///host:443" when
   // gRPC resolves itself). Empty when no channel was leased (gRPC-Web, local failures).

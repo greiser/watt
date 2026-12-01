@@ -819,11 +819,14 @@ class HttpEditor : public wxPanel, public HttpEditorPanel, public wxEventFilter 
   } av_;
   // OAuth 2.0 / Digest / NTLM / Negotiate / SigV4 widgets (built with the Auth page).
   wxStyledTextCtrl *o_token_url_ = nullptr, *o_auth_url_ = nullptr, *o_client_id_ = nullptr, *o_scope_ = nullptr,
-                   *o_audience_ = nullptr, *o_user_ = nullptr, *o_prefix_ = nullptr, *o_param_ = nullptr;
+                   *o_audience_ = nullptr, *o_user_ = nullptr, *o_prefix_ = nullptr, *o_param_ = nullptr,
+                   *o_redirect_ = nullptr;
   wxTextCtrl *o_secret_ = nullptr, *o_pass_ = nullptr;
   ChoiceButton *o_grant_ = nullptr, *o_client_auth_ = nullptr, *o_add_to_ = nullptr;
-  CheckButton* o_refresh_ = nullptr;
+  CheckButton *o_refresh_ = nullptr, *o_pkce_ = nullptr;
   wxStaticText* o_status_ = nullptr;
+  wxStaticText* o_redirect_err_ = nullptr;  // why the redirect URI cannot be received (row shown only then)
+  std::string o_listening_;  // while getting a token: the redirect URI the listener waits on
   FlatButton* o_get_ = nullptr;
   FlatButton* o_clear_ = nullptr;
   wxTimer o_timer_;
@@ -878,7 +881,7 @@ class HttpEditor : public wxPanel, public HttpEditorPanel, public wxEventFilter 
   // FramePanel).
   wxTextCtrl* make_secret_box(wxWindow* parent, const char* hint, wxWindow** frame, long style = wxTE_PASSWORD);
   // OAuth 2.0 rows shown only for some grants / token placements: {label, field}.
-  std::vector<wxWindow*> o_code_rows_, o_password_rows_, o_header_rows_, o_query_rows_;
+  std::vector<wxWindow*> o_code_rows_, o_password_rows_, o_header_rows_, o_query_rows_, o_redirect_err_rows_;
   wxPanel* o_page_ = nullptr;
   void update_oauth_fields();
   // Widget creation split into short steps (the OAuth 2.0 page), run a few per UI turn.
@@ -2274,6 +2277,7 @@ void HttpEditor::push_auth() {
   if (o_ready_) {
   o_token_url_->ChangeValue(wxString::FromUTF8(o.token_url));
   o_auth_url_->ChangeValue(wxString::FromUTF8(o.auth_url));
+  o_redirect_->ChangeValue(wxString::FromUTF8(o.redirect_uri));
   o_client_id_->ChangeValue(wxString::FromUTF8(o.client_id));
   o_secret_->ChangeValue(wxString::FromUTF8(o.client_secret));
   o_scope_->ChangeValue(wxString::FromUTF8(o.scope));
@@ -2286,6 +2290,7 @@ void HttpEditor::push_auth() {
   o_client_auth_->set_selection(static_cast<int>(o.client_auth));
   o_add_to_->set_selection(static_cast<int>(o.add_to));
   o_refresh_->set_value(o.auto_refresh);
+  o_pkce_->set_value(o.pkce);
   update_oauth_fields();
   }
   if (s_user_) {
@@ -2329,7 +2334,9 @@ void HttpEditor::update_oauth_status() {
   wxString st;
   bool warn = false;
   if (o_busy_) {
-    st = wxString::FromUTF8("Getting a token\xE2\x80\xA6");
+    st = o_listening_.empty() ? wxString::FromUTF8("Getting a token\xE2\x80\xA6")
+                              : wxString::FromUTF8("Waiting for the browser to come back to " + o_listening_ +
+                                                   "\xE2\x80\xA6");
   } else if (!ws) {
     st = "The workspace is still opening.";
   } else {
@@ -2385,18 +2392,31 @@ void HttpEditor::get_oauth_token() {
   auto wsc = std::make_shared<Workspace>(*ws);
   o_busy_ = true;
   o_last_error_.clear();
+  o_listening_.clear();
   update_oauth_status();
   const bool verify = ov_.verify_tls;
   std::thread([alive = alive_, req, wsc, verify] {
     OAuth2Hooks hooks;
     hooks.interactive = true;  // the authorization code grant opens the system browser
     hooks.verify_tls = verify;
+    // Shown while the browser is out, so the exact URI can be registered with the provider.
+    hooks.on_listening = [alive](const std::string& uri) {
+      std::lock_guard lk(alive->m);
+      if (!alive->target) return;
+      auto* ed = static_cast<HttpEditor*>(alive->target);
+      ed->CallAfter([ed, uri] {
+        if (!ed->o_busy_) return;
+        ed->o_listening_ = uri;
+        ed->update_oauth_status();
+      });
+    };
     const OAuth2Result res = oauth2_get_token(*wsc, *req, hooks, true);
     std::lock_guard lk(alive->m);
     if (!alive->target) return;
     auto* ed = static_cast<HttpEditor*>(alive->target);
     ed->CallAfter([ed, ok = res.ok, err = res.error, ms = res.elapsed_ms] {
       ed->o_busy_ = false;
+      ed->o_listening_.clear();
       ed->o_last_error_ = ok ? std::string() : (err.empty() ? std::string("no token") : err);
       ed->update_oauth_status();
       if (ok) ed->note(wxString::Format("Got a new OAuth 2.0 token in %.1f ms (off the UI thread)", ms));
@@ -2764,7 +2784,7 @@ void HttpEditor::build_auth_subpage(size_t index) {
       break;
     }
     case 4: {
-      // 13 fields cost ~60 ms to create: built in steps of at most ~20 ms (run_auth_steps), the
+      // 15 fields cost ~70 ms to create: built in steps of at most ~20 ms (run_auth_steps), the
       // page frozen until the last one, so no UI-thread turn is long.
       OAuth2Config* o = &av_.adv.oauth2;
       auto [pg0, grid0] = page("OAuth 2.0: the access token is fetched off the UI thread, cached in memory per workspace "
@@ -2780,11 +2800,40 @@ void HttpEditor::build_auth_subpage(size_t index) {
         v.push_back(grid->GetItem(n - 1)->GetWindow());
       };
       auto& st = auth_steps_;
-      st.push_back([=, this] { o_grant_ = choice(pg, grid, "Grant", {"Client credentials", "Password", "Authorization code (browser, PKCE)"}); });
+      st.push_back([=, this] { o_grant_ = choice(pg, grid, "Grant", {"Client credentials", "Password", "Authorization code (browser)"}); });
       st.push_back([=, this] { o_token_url_ = var_field(pg, grid, "Token URL", "https://auth.example.com/oauth/token", &o->token_url); });
       st.push_back([=, this] {
         o_auth_url_ = var_field(pg, grid, "Auth URL", "https://auth.example.com/authorize", &o->auth_url);
         last_row(o_code_rows_);
+        // Where the provider sends the browser back: only a loopback http URL can be received here.
+        // Empty: a free port each time (fine for providers that allow any loopback port, RFC 8252).
+        o_redirect_ = var_field(pg, grid, "Redirect URI", "empty: http://127.0.0.1:<any free port>/callback", &o->redirect_uri);
+        o_redirect_->SetToolTip("Register this exact URI with the provider. It must be http:// on 127.0.0.1, localhost or "
+                                "[::1]; give a fixed port (http://127.0.0.1:8765/callback) when the provider needs an "
+                                "exact match. Empty: a free port on 127.0.0.1 each time.");
+        last_row(o_code_rows_);
+        o_redirect_->Bind(wxEVT_STC_CHANGE, [this](wxStyledTextEvent& e) {
+          e.Skip();
+          CallAfter([this] { update_oauth_fields(); });  // after the field stored its value
+        });
+        grid->Add(new wxPanel(pg), 0);
+        o_redirect_err_ = new wxStaticText(pg, wxID_ANY, "");
+        o_redirect_err_->SetForegroundColour(Theme::get().js_error);
+        grid->Add(o_redirect_err_, 0);
+        last_row(o_redirect_err_rows_);
+      });
+      st.push_back([=, this] {
+        grid->Add(new wxPanel(pg), 0);
+        o_pkce_ = new CheckButton(pg, "Use PKCE (S256 code challenge)");
+        o_pkce_->SetToolTip("Send a code_challenge with the sign-in and its verifier with the code (RFC 7636). Turn off "
+                            "only for a server that rejects it.");
+        grid->Add(o_pkce_, 0);
+        last_row(o_code_rows_);
+        o_pkce_->on_change = [this] {
+          av_.adv.oauth2.pkce = o_pkce_->value();
+          o_last_error_.clear();
+          touched();
+        };
       });
       st.push_back([=, this] { o_client_id_ = var_field(pg, grid, "Client ID", "{{client_id}}", &o->client_id); });
       st.push_back([=, this] { o_secret_ = secret_field(pg, grid, "Client secret", "{{client_secret}}", &o->client_secret); });
@@ -2920,7 +2969,21 @@ void HttpEditor::update_oauth_fields() {
         changed = true;
       }
   };
-  show(o_code_rows_, o.grant == OAuth2Config::Grant::AuthorizationCode);
+  const bool code = o.grant == OAuth2Config::Grant::AuthorizationCode;
+  show(o_code_rows_, code);
+  // A {{variable}} is checked once expanded, when the token is fetched.
+  std::string err;
+  if (code && o.redirect_uri.find("{{") == std::string::npos) oauth2_redirect_ok(std::string(trim(o.redirect_uri)), &err);
+  if (o_redirect_err_ && !err.empty()) {
+    err[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(err[0])));
+    const wxString label = wxString::FromUTF8(err + ".");
+    if (o_redirect_err_->GetLabel() != label) {
+      o_redirect_err_->SetLabel(label);
+      o_redirect_err_->Wrap(auth_wrap_ > 0 ? auth_wrap_ - FromDIP(120) : FromDIP(440));
+      changed = true;
+    }
+  }
+  show(o_redirect_err_rows_, !err.empty());
   show(o_password_rows_, o.grant == OAuth2Config::Grant::Password);
   show(o_header_rows_, o.add_to != OAuth2Config::AddTo::Query);
   show(o_query_rows_, o.add_to == OAuth2Config::AddTo::Query);
@@ -4439,7 +4502,7 @@ std::vector<std::string> HttpEditor::unresolved_vars(bool* in_url) const {
       const OAuth2Config& o = av_.adv.oauth2;
       scan(o.token_url + "\n" + o.client_id + "\n" + o.client_secret + "\n" + o.scope + "\n" + o.audience);
       if (o.grant == OAuth2Config::Grant::Password) scan(o.username + "\n" + o.password);
-      if (o.grant == OAuth2Config::Grant::AuthorizationCode) scan(o.auth_url);
+      if (o.grant == OAuth2Config::Grant::AuthorizationCode) scan(o.auth_url + "\n" + o.redirect_uri);
       break;
     }
     case AuthMode::Digest: case AuthMode::Ntlm: case AuthMode::Negotiate:
@@ -7103,7 +7166,8 @@ void HttpEditor::do_send() {
       const HttpAuth& a = av_.adv;
       const OAuth2Config& o = a.oauth2;
       head += a.user + a.password + a.aws_access_key + a.aws_secret_key + a.aws_session_token + o.token_url +
-              o.auth_url + o.client_id + o.client_secret + o.scope + o.audience + o.username + o.password;
+              o.auth_url + o.redirect_uri + o.client_id + o.client_secret + o.scope + o.audience + o.username +
+              o.password;
     }
     const std::vector<PreVar> pre_rows = to_pre_vars(pre_now());
     for (const auto& pv : pre_rows) head += pv.expr;

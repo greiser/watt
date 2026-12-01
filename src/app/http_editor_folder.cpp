@@ -3,6 +3,7 @@
 
 #include <wx/app.h>
 #include <wx/dialog.h>
+#include <wx/display.h>
 #include <wx/msgdlg.h>
 #include <wx/panel.h>
 #include <wx/simplebook.h>
@@ -13,6 +14,8 @@
 #include <wx/weakref.h>
 #include <wx/wupdlock.h>
 
+#include <cctype>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -26,6 +29,7 @@
 #include "app/http_editor_util.h"
 #include "app/http_editor_widgets.h"
 #include "core/model.h"
+#include "core/oauth2.h"
 
 namespace watt::app::http_editor {
 
@@ -146,11 +150,49 @@ class FolderDialog : public wxDialog {
     add(nullptr, "Grant", nullptr, "", {FolderAuth::OAuth2});  // the grant picker
     add(&f_o_token_url_, "Token URL", &o.token_url, "https://auth.example.com/oauth/token", {FolderAuth::OAuth2});
     add(&f_o_auth_url_, "Auth URL", &o.auth_url, "https://auth.example.com/authorize", {FolderAuth::OAuth2}, false, 2);
+    add(&f_o_redirect_, "Redirect URI", &o.redirect_uri, "empty: http://127.0.0.1:<any free port>/callback",
+        {FolderAuth::OAuth2}, false, 2);
+    add_control("", 2, -1, [this] {
+      auto* c = new CheckButton(this, "Use PKCE (S256 code challenge)");
+      c->set_value(form_.adv.oauth2.pkce);
+      c->SetToolTip("Send a code_challenge with the sign-in and its verifier with the code (RFC 7636). Turn off only "
+                    "for a server that rejects it.");
+      c->on_change = [this, c] { form_.adv.oauth2.pkce = c->value(); };
+      return c;
+    });
     add(&f_o_client_id_, "Client ID", &o.client_id, "{{clientId}}", {FolderAuth::OAuth2});
     add(&f_o_secret_, "Client secret", &o.client_secret, "{{clientSecret}}", {FolderAuth::OAuth2}, true);
     add(&f_o_scope_, "Scope", &o.scope, "read write", {FolderAuth::OAuth2});
+    add(&f_o_audience_, "Audience", &o.audience, "optional (Auth0 and others)", {FolderAuth::OAuth2});
     add(&f_o_user_, "Username", &o.username, "", {FolderAuth::OAuth2}, false, 1);
     add(&f_o_pass_, "Password", &o.password, "", {FolderAuth::OAuth2}, true, 1);
+    add_control("Client auth", -1, -1, [this] {
+      auto* c = new ChoiceButton(this, {"Basic auth header", "In the request body"});
+      c->set_selection(static_cast<int>(form_.adv.oauth2.client_auth));
+      c->on_select = [this](int i) {
+        form_.adv.oauth2.client_auth = i == 1 ? OAuth2Config::ClientAuth::Body : OAuth2Config::ClientAuth::BasicHeader;
+      };
+      return c;
+    });
+    add_control("Add token to", -1, -1, [this] {
+      auto* c = new ChoiceButton(this, {"Header", "Query param"});
+      c->set_selection(static_cast<int>(form_.adv.oauth2.add_to));
+      c->on_select = [this](int i) {
+        form_.adv.oauth2.add_to = i == 1 ? OAuth2Config::AddTo::Query : OAuth2Config::AddTo::Header;
+        show_fields();
+      };
+      return c;
+    });
+    add(&f_o_prefix_, "Header prefix", &o.header_prefix, "Bearer", {FolderAuth::OAuth2});
+    rows_.back().add_to = 0;
+    add(&f_o_param_, "Query param", &o.query_param, "access_token", {FolderAuth::OAuth2});
+    rows_.back().add_to = 1;
+    add_control("", -1, -1, [this] {
+      auto* c = new CheckButton(this, "Refresh with the refresh token when the access token expired");
+      c->set_value(form_.adv.oauth2.auto_refresh);
+      c->on_change = [this, c] { form_.adv.oauth2.auto_refresh = c->value(); };
+      return c;
+    });
     top->Add(grid_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, pad);
     auth_note_ = new wxStaticText(this, wxID_ANY, "");
     auth_note_->SetForegroundColour(t.dim);
@@ -222,9 +264,9 @@ class FolderDialog : public wxDialog {
     tabs_->select(first);
     book_->ChangeSelection(first);
     badges();
-    show_fields();
     SetMinSize(FromDIP(wxSize(760, 600)));
     SetSize(FromDIP(wxSize(760, 600)));
+    show_fields();  // taller if the auth fields need it
     CentreOnParent();
   }
 
@@ -235,7 +277,7 @@ class FolderDialog : public wxDialog {
  private:
   static constexpr size_t kPages = 6;
   struct Row {
-    wxTextCtrl** out;  // nullptr: the OAuth 2.0 grant picker
+    wxTextCtrl** out;  // nullptr: the OAuth 2.0 grant picker, or `make`'s control
     const char* label;
     std::string* value;
     const char* hint;
@@ -243,12 +285,20 @@ class FolderDialog : public wxDialog {
     bool secret = false;
     int grant = -1;  // OAuth 2.0: only for this grant (1 password, 2 authorization code)
     wxWindow* label_w = nullptr;
+    int add_to = -1;  // OAuth 2.0: only when the token goes there (0 header, 1 query param)
+    std::function<wxWindow*()> make;  // a choice or check box (OAuth 2.0 options)
     wxWindow* field = nullptr;  // created when its auth type is first picked
   };
 
   void add(wxTextCtrl** out, const char* label, std::string* value, const char* hint, std::vector<FolderAuth> modes,
            bool secret = false, int grant = -1) {
     rows_.push_back({out, label, value, hint, std::move(modes), secret, grant});
+  }
+  // An OAuth 2.0 option that is not a text field, created by `make` when first shown.
+  void add_control(const char* label, int grant, int add_to, std::function<wxWindow*()> make) {
+    add(nullptr, label, nullptr, "", {FolderAuth::OAuth2}, false, grant);
+    rows_.back().add_to = add_to;
+    rows_.back().make = std::move(make);
   }
 
   // Creates a row's label and field, at its place in the grid (rows are created in any order).
@@ -261,7 +311,9 @@ class FolderDialog : public wxDialog {
     auto* l = new wxStaticText(this, wxID_ANY, r.label);
     l->SetForegroundColour(t.fg);
     wxWindow* field = nullptr;
-    if (!r.out) {
+    if (r.make) {
+      field = r.make();
+    } else if (!r.out) {
       grant_ = new ChoiceButton(this, {"Client credentials", "Password", "Authorization code"});
       grant_->set_selection(static_cast<int>(form_.adv.oauth2.grant));
       grant_->on_select = [this](int i) {
@@ -279,6 +331,12 @@ class FolderDialog : public wxDialog {
       f->SetMinSize(wxSize(FromDIP(420), -1));
       *r.out = f;
       field = f;
+      if (r.out == &f_o_redirect_) {
+        f->SetToolTip("Register this exact URI with the provider. It must be http:// on 127.0.0.1, localhost or [::1]; "
+                      "give a fixed port (http://127.0.0.1:8765/callback) when the provider needs an exact match. "
+                      "Empty: a free port on 127.0.0.1 each time.");
+        f->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { update_note(); });
+      }
     }
     grid_->Insert(at, l, 0, wxALIGN_CENTER_VERTICAL);
     grid_->Insert(at + 1, field, r.out ? 1 : 0, r.out ? wxEXPAND : 0);
@@ -386,12 +444,48 @@ class FolderDialog : public wxDialog {
       const Row& r = rows_[i];
       bool on = std::find(r.modes.begin(), r.modes.end(), form_.auth) != r.modes.end();
       if (on && r.grant >= 0) on = static_cast<int>(form_.adv.oauth2.grant) == r.grant;
+      if (on && r.add_to >= 0) on = static_cast<int>(form_.adv.oauth2.add_to) == r.add_to;
       if (on && !r.field) create_row(i);
       if (rows_[i].field) {
         rows_[i].label_w->Show(on);
         rows_[i].field->Show(on);
       }
     }
+    update_note();
+    Thaw();
+    fit_height();
+  }
+
+  // Taller when the auth fields need it (OAuth 2.0 has up to 14 rows), so the tabs below keep
+  // their room; never past the screen. Repaints, so no moved row leaves its old pixels behind.
+  void fit_height() {
+    Layout();
+    const int idx = wxDisplay::GetFromWindow(this);
+    const wxRect area = wxDisplay(idx == wxNOT_FOUND ? 0u : static_cast<unsigned>(idx)).GetClientArea();
+    const wxSize frame = GetSize() - GetClientSize();
+    const int want = GetSizer()->GetMinSize().y + frame.y + FromDIP(120);  // + room for a tab's table
+    const int h = std::min(area.GetHeight(), std::max(FromDIP(600), want));
+    if (h > GetSize().y) {
+      SetSize(wxSize(GetSize().x, h));
+      if (GetRect().GetBottom() > area.GetBottom()) Move(GetPosition().x, std::max(area.GetTop(), area.GetBottom() - h));
+      Layout();
+    }
+    Refresh();
+  }
+
+  // Why the redirect URI cannot be received here ("" when it can, or holds a {{variable}}).
+  std::string redirect_error() const {
+    if (form_.auth != FolderAuth::OAuth2 || form_.adv.oauth2.grant != OAuth2Config::Grant::AuthorizationCode) return {};
+    const std::string uri = f_o_redirect_ ? f_o_redirect_->GetValue().utf8_string() : form_.adv.oauth2.redirect_uri;
+    if (uri.find("{{") != std::string::npos) return {};
+    std::string err;
+    if (oauth2_redirect_ok(std::string(trim(uri)), &err)) return {};
+    err[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(err[0])));
+    return err + ".";
+  }
+
+  void update_note() {
+    const std::string bad = redirect_error();
     const char* note = "";
     switch (form_.auth) {
       case FolderAuth::Inherit: note = "Requests below use the parent folder's or the collection's auth."; break;
@@ -402,10 +496,14 @@ class FolderDialog : public wxDialog {
       case FolderAuth::OAuth2: note = "Tokens are fetched when a request below is sent (an authorization code grant: Get new token on a request first)."; break;
       default: break;
     }
-    auth_note_->SetLabel(note);
-    auth_note_->Wrap(FromDIP(680));
-    Thaw();
-    Layout();
+    const wxString label = bad.empty() ? wxString(note) : wxString::FromUTF8(bad);
+    auth_note_->SetForegroundColour(bad.empty() ? Theme::get().dim : Theme::get().js_error);
+    if (auth_note_->GetLabel() != label) {
+      auth_note_->SetLabel(label);
+      auth_note_->Wrap(FromDIP(680));
+      Layout();
+    }
+    auth_note_->Refresh();
   }
 
   void finish() {
@@ -427,6 +525,10 @@ class FolderDialog : public wxDialog {
     OAuth2Config& o = a.oauth2;
     o.token_url = val(f_o_token_url_, o.token_url);
     o.auth_url = val(f_o_auth_url_, o.auth_url);
+    o.redirect_uri = std::string(trim(val(f_o_redirect_, o.redirect_uri)));
+    o.audience = val(f_o_audience_, o.audience);
+    o.header_prefix = val(f_o_prefix_, o.header_prefix);
+    o.query_param = val(f_o_param_, o.query_param);
     o.client_id = val(f_o_client_id_, o.client_id);
     o.client_secret = val(f_o_secret_, o.client_secret);
     o.scope = val(f_o_scope_, o.scope);
@@ -437,6 +539,11 @@ class FolderDialog : public wxDialog {
       auth_note_->SetForegroundColour(Theme::get().js_error);
       if (f_o_token_url_) f_o_token_url_->SetFocus();
       Layout();
+      return;
+    }
+    if (form_.auth == FolderAuth::OAuth2 && !redirect_error().empty()) {
+      update_note();
+      if (f_o_redirect_) f_o_redirect_->SetFocus();
       return;
     }
     if (headers_p_) form_.headers = from_kv(headers_p_->grid()->rows());
@@ -484,7 +591,8 @@ class FolderDialog : public wxDialog {
              *f_s_user_ = nullptr, *f_s_pass_ = nullptr, *f_aws_key_ = nullptr, *f_aws_secret_ = nullptr,
              *f_aws_region_ = nullptr, *f_aws_service_ = nullptr, *f_aws_token_ = nullptr, *f_o_token_url_ = nullptr,
              *f_o_auth_url_ = nullptr, *f_o_client_id_ = nullptr, *f_o_secret_ = nullptr, *f_o_scope_ = nullptr,
-             *f_o_user_ = nullptr, *f_o_pass_ = nullptr;
+             *f_o_user_ = nullptr, *f_o_pass_ = nullptr, *f_o_redirect_ = nullptr, *f_o_audience_ = nullptr,
+             *f_o_prefix_ = nullptr, *f_o_param_ = nullptr;
   TabStrip* tabs_ = nullptr;
   wxSimplebook* book_ = nullptr;
   bool built_[kPages] = {};

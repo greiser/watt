@@ -1102,7 +1102,14 @@ TimingModel grpc_model(const GrpcResponse& r) {
     ph.reused = conn_phase && reused && v <= 0;
     m.phases.push_back(std::move(ph));
   };
-  add("Queue", t.queue_ms, tips::kQueueGrpc, p.setup, false);
+  // The OAuth 2.0 token step ran on the worker inside Queue: its own row, out of Queue.
+  const double tok_ms = std::clamp(r.token_ms, 0.0, std::max(0.0, t.queue_ms));
+  if (tok_ms > 0)
+    add("Auth / token", tok_ms,
+        "OAuth 2.0: getting the access token (cached, refreshed or requested) before the call, sent as "
+        "authorization metadata.",
+        wxColour(200, 150, 60), false);
+  add("Queue", t.queue_ms - tok_ms, tips::kQueueGrpc, p.setup, false);
   add("DNS", t.dns_ms, tips::kDnsGrpc, p.dns, true);
   add("Connect", t.connect_ms, tips::kConnectGrpc, p.connect, true);
   add("TLS", t.tls_ms, tips::kTlsGrpc, p.tls, true);
@@ -1158,8 +1165,13 @@ TimingModel grpc_model(const GrpcResponse& r) {
     m.server_tip = "No server answered this call: no server time.";
     m.conn_note = reused ? "reused channel, no reply" : "no connection";
   }
-  m.client = t.queue_ms + other;
-  m.network = std::max(0.0, t.total_ms - m.server_wait - m.client);
+  // The token step is network time to another endpoint, not watt's: its own figure.
+  m.client = t.queue_ms - tok_ms + other;
+  if (tok_ms > 0) {
+    m.auth = tok_ms;
+    m.auth_tip = "OAuth 2.0 token step before the call: " + fmt::ms(tok_ms) + ", not counted as client time.";
+  }
+  m.network = std::max(0.0, t.total_ms - m.server_wait - m.client - std::max(0.0, m.auth));
   m.client_tip = "watt's own time: Queue (UI-to-worker hand-off) + Other (unattributed time inside the call).";
   m.network_tip = r.messages.size() > 1
                       ? "DNS, connect, TLS, reflection and sending the request: time on the network before the "

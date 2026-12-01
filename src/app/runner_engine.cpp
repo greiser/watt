@@ -1407,9 +1407,22 @@ void run_grpc(const SavedRequest& original, Workspace& ws, Engines& eng, const G
     s.error = "Not sent: gRPC engine unavailable";
     return;
   }
-  const SavedRequest r = ws.expanded(saved);
+  SavedRequest r = ws.expanded(saved);
   s.method = r.grpc_method;
   s.url = r.grpc_target.address;
+  // OAuth 2.0 / Basic (own or inherited) as authorization metadata: the token step is timed and
+  // shown as its own phase, as for HTTP.
+  double token_ms = 0;
+  {
+    OAuth2Result tok;
+    std::string err;
+    const bool ok = grpc_apply_auth(ws, saved, r, OAuth2Hooks{}, &tok, &err);
+    token_ms = tok.elapsed_ms;
+    if (!ok) {
+      s.error = "Not sent: " + err + ": request not sent.";
+      return;
+    }
+  }
   s.req_headers.assign(r.grpc_opts.metadata.begin(), r.grpc_opts.metadata.end());
   s.req_headers.insert(s.req_headers.end(), r.grpc_opts.rpc_metadata.begin(), r.grpc_opts.rpc_metadata.end());
   keep_request_body(s, r.grpc_body);
@@ -1479,6 +1492,7 @@ void run_grpc(const SavedRequest& original, Workspace& ws, Engines& eng, const G
   s.timing = resp.timing;
   grpc_phases(s, resp);
   script_phase_front(s, "Pre-request script", pre_ms);
+  setup_phase_front(s, "Auth / token", token_ms);
   setup_phases_out(s);
   s.transport_ok = resp.ok;
   s.status = resp.status_code;

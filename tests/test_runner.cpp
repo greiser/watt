@@ -2168,3 +2168,87 @@ TEST_CASE("collect runs a folder in the tree's stored order, not by name", "[run
   CHECK(items[0].rel == "sub/Nested");
   for (size_t i = 0; i < names.size(); ++i) CHECK(items[i + 1].rel == names[i]);
 }
+
+TEST_CASE("gRPC calls get OAuth 2.0 tokens (own and inherited) as authorization metadata", "[runner][grpc][oauth2]") {
+  GrpcServer srv;
+  if (!srv.port) {
+    WARN("watt_testserver.exe not next to the test exe: skipped");
+    return;
+  }
+  oauth2_clear_cache();
+  TempWs t;
+  OAuth2Config o;
+  o.grant = OAuth2Config::Grant::ClientCredentials;
+  o.token_url = base() + "/oauth/token";
+  o.client_id = "watt-client";
+  o.client_secret = "s3cret";
+  o.scope = "read";
+  // The folder sets OAuth 2.0; "inherit" inherits it, "own" has its own with another prefix,
+  // "fixed" sends its own authorization row (never replaced), "none" sends nothing.
+  FolderSettings fs_;
+  fs_.auth.type = HttpAuth::Type::OAuth2;
+  fs_.auth.oauth2 = o;
+  std::string err;
+  REQUIRE(t.ws.save_folder_settings(t.dir / "grpc", fs_, &err));
+  SavedRequest base_req;
+  base_req.kind = RequestKind::Grpc;
+  base_req.grpc_target.address = "127.0.0.1:" + std::to_string(srv.port);
+  base_req.grpc_method = "/watt.test.Echo/Say";
+  base_req.grpc_body = R"({"message": "hi"})";
+  SavedRequest inherit = base_req;
+  inherit.name = "inherit";
+  inherit.auth.type = HttpAuth::Type::Inherit;
+  t.add(inherit, "grpc");
+  SavedRequest own = base_req;
+  own.name = "own";
+  own.auth.type = HttpAuth::Type::OAuth2;
+  own.auth.oauth2 = o;
+  own.auth.oauth2.header_prefix = "Token";
+  t.add(own, "grpc");
+  SavedRequest fixed = inherit;
+  fixed.name = "fixed";
+  fixed.grpc_opts.metadata = {{"authorization", "Bearer mine"}};
+  t.add(fixed, "grpc");
+  SavedRequest none = base_req;
+  none.name = "none";
+  none.auth.type = HttpAuth::Type::None;
+  t.add(none, "grpc");
+  // A token endpoint that refuses: the call is not sent.
+  SavedRequest broken = own;
+  broken.name = "broken";
+  broken.auth.oauth2.client_secret = "nope";
+  t.add(broken, "grpc");
+
+  const auto items = collect(t.ws, t.dir / "grpc");
+  REQUIRE(items.size() == 5);
+  Workspace w = t.ws;
+  RunControl ctl;
+  RunOptions opts;
+  std::map<std::string, std::shared_ptr<const StepResult>> by;
+  const GrpcFactory f = [] { return std::make_shared<GrpcClient>(); };
+  run_plan(items, all(items.size()), opts, w, f, ctl, [&](auto r) { by[r->name] = r; });
+  REQUIRE(by.size() == 5);
+  auto auth_of = [&](const std::string& name) {
+    const auto& s = by[name];
+    INFO(name << ": " << s->error);
+    REQUIRE(s->sent);
+    rapidjson::Document d;
+    d.Parse(s->body_preview.c_str());
+    REQUIRE(d.IsObject());
+    if (!d.HasMember("metadata") || !d["metadata"].HasMember("authorization")) return std::string("<none>");
+    return std::string(d["metadata"]["authorization"].GetString());
+  };
+  CHECK(auth_of("inherit").rfind("Bearer tok-client_credentials-", 0) == 0);
+  CHECK(auth_of("own").rfind("Token tok-client_credentials-", 0) == 0);
+  CHECK(auth_of("fixed") == "Bearer mine");
+  CHECK(auth_of("none") == "<none>");
+  // The token step is its own phase (the first call of a token fetched it).
+  bool token_phase = false;
+  for (const char* n : {"inherit", "own"})
+    for (const auto& p : by[n]->phases) token_phase = token_phase || std::string(p.name) == "Auth / token";
+  CHECK(token_phase);
+  CHECK_FALSE(by["broken"]->sent);
+  CHECK(by["broken"]->error.find("Not sent: OAuth 2.0") == 0);
+  CHECK(by["broken"]->error.find("invalid_client") != std::string::npos);
+  oauth2_clear_cache();
+}

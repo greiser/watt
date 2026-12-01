@@ -110,6 +110,26 @@ SavedRequest oauth_req(OAuth2Config::Grant g, const std::string& id) {
   return r;
 }
 
+// A port nothing listens on now (bound to 0, read back, closed).
+uint16_t free_loopback_port() {
+  WSADATA d;
+  if (WSAStartup(MAKEWORD(2, 2), &d) != 0) return 0;
+  uint16_t port = 0;
+  const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s != INVALID_SOCKET) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof(a);
+    if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+        getsockname(s, reinterpret_cast<sockaddr*>(&a), &len) == 0)
+      port = ntohs(a.sin_port);
+    closesocket(s);
+  }
+  WSACleanup();
+  return port;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ Digest
@@ -386,7 +406,10 @@ TEST_CASE("OAuth 2.0 authorization code with PKCE through a loopback redirect", 
   OAuth2Hooks hooks;
   hooks.interactive = true;
   hooks.authorize_timeout_ms = 10000;
+  std::string listening;
+  hooks.on_listening = [&](const std::string& uri) { listening = uri; };
   hooks.open_browser = [&](const std::string& u, std::string*) {
+    CHECK_FALSE(listening.empty());  // reported before the browser opens
     seen_url = u;
     browsers.emplace_back([&, u] {
       // A stray callback with the wrong state first: refused, the wait goes on.
@@ -412,6 +435,9 @@ TEST_CASE("OAuth 2.0 authorization code with PKCE through a loopback redirect", 
   CHECK_THAT(seen_url, ContainsSubstring("code_challenge_method=S256"));
   CHECK_THAT(seen_url, ContainsSubstring("code_challenge="));
   CHECK_THAT(seen_url, ContainsSubstring("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
+  CHECK_THAT(listening, StartsWith("http://127.0.0.1:"));
+  CHECK_THAT(listening, ContainsSubstring("/callback"));
+  CHECK_THAT(seen_url, ContainsSubstring("redirect_uri=" + form_urlencode(listening)));
   CHECK_THAT(seen_url, ContainsSubstring("scope=read%20write"));
   CHECK_THAT(res.token.access_token, StartsWith("tok-authorization_code-"));
 
@@ -440,6 +466,60 @@ TEST_CASE("OAuth 2.0 authorization code with PKCE through a loopback redirect", 
   CHECK_FALSE(e2.ok);
   CHECK_THAT(e2.error, ContainsSubstring("redirect URI"));
   CHECK_FALSE(opened);
+}
+
+TEST_CASE("OAuth 2.0 redirect URI check for the editors", "[auth][oauth2]") {
+  std::string err;
+  CHECK(oauth2_redirect_ok(""));
+  CHECK(oauth2_redirect_ok("http://127.0.0.1:8765/callback"));
+  CHECK(oauth2_redirect_ok("http://localhost/cb"));
+  CHECK(oauth2_redirect_ok("http://[::1]:9000/oauth/callback?x=1"));
+  CHECK(oauth2_redirect_ok("HTTP://LOCALHOST:1/"));
+  CHECK_FALSE(oauth2_redirect_ok("https://127.0.0.1/cb", &err));
+  CHECK_THAT(err, ContainsSubstring("must be http://127.0.0.1"));
+  CHECK_FALSE(oauth2_redirect_ok("https://oauth.pstmn.io/v1/callback", &err));
+  CHECK_FALSE(oauth2_redirect_ok("http://localhost.attacker.example/cb", &err));
+  CHECK_THAT(err, ContainsSubstring("host must be"));
+  CHECK_FALSE(oauth2_redirect_ok("http://127.0.0.1:99999/cb", &err));
+  CHECK_THAT(err, ContainsSubstring("port"));
+  CHECK_FALSE(oauth2_redirect_ok("http://127.0.0.1:8a/cb", &err));
+  CHECK_FALSE(oauth2_redirect_ok("http://[::1/cb", &err));
+  oauth2_redirect_ok("http://127.0.0.1/cb", &err);
+  CHECK(err.empty());
+}
+
+TEST_CASE("OAuth 2.0 authorization code on a fixed redirect URI, without PKCE", "[auth][oauth2]") {
+  TempWs t;
+  oauth2_clear_cache();
+  SavedRequest r = oauth_req(OAuth2Config::Grant::AuthorizationCode, "ac-fixed");
+  // A free port, then fixed in the redirect URI as a provider with exact matching needs.
+  const uint16_t port = free_loopback_port();
+  REQUIRE(port != 0);
+  r.auth.oauth2.redirect_uri = "http://localhost:" + std::to_string(port) + "/oauth/cb";
+  r.auth.oauth2.pkce = false;
+  std::string seen_url, listening;
+  std::vector<std::thread> browsers;
+  OAuth2Hooks hooks;
+  hooks.interactive = true;
+  hooks.authorize_timeout_ms = 10000;
+  hooks.on_listening = [&](const std::string& uri) { listening = uri; };
+  hooks.open_browser = [&](const std::string& u, std::string*) {
+    seen_url = u;
+    browsers.emplace_back([u] {
+      HttpClient c;
+      HttpRequest go;
+      go.url = u;
+      c.send(go);
+    });
+    return true;
+  };
+  const OAuth2Result res = oauth2_get_token(t.ws, r, hooks);
+  for (auto& b : browsers) b.join();
+  INFO(res.error);
+  REQUIRE(res.ok);
+  CHECK(listening == r.auth.oauth2.redirect_uri);
+  CHECK_THAT(seen_url, ContainsSubstring("redirect_uri=" + form_urlencode(r.auth.oauth2.redirect_uri)));
+  CHECK_THAT(seen_url, !ContainsSubstring("code_challenge"));
 }
 
 TEST_CASE("PKCE helpers follow RFC 7636", "[auth][pkce]") {
@@ -496,4 +576,54 @@ TEST_CASE("auth_scheme is saved only when set and round-trips", "[auth][model]")
   REQUIRE(t.ws.save_request(r));
   std::ifstream f1(r.file, std::ios::binary);
   CHECK(std::string((std::istreambuf_iterator<char>(f1)), {}) == before);
+}
+
+TEST_CASE("gRPC auth becomes authorization metadata", "[auth][oauth2][grpc]") {
+  TempWs t;
+  oauth2_clear_cache();
+  SavedRequest r = oauth_req(OAuth2Config::Grant::ClientCredentials, "grpc-1");
+  r.kind = RequestKind::Grpc;
+  r.grpc_opts.metadata = {{"x-trace", "1"}};
+  SavedRequest x = t.ws.expanded(r);
+  OAuth2Result tok;
+  std::string err;
+  REQUIRE(grpc_apply_auth(t.ws, r, x, {}, &tok, &err));
+  REQUIRE(x.grpc_opts.metadata.size() == 2);
+  CHECK(x.grpc_opts.metadata[1].first == "authorization");
+  CHECK_THAT(x.grpc_opts.metadata[1].second, StartsWith("Bearer tok-client_credentials-"));
+  CHECK(tok.ok);
+  // The second call uses the cached token.
+  x = t.ws.expanded(r);
+  REQUIRE(grpc_apply_auth(t.ws, r, x, {}, &tok, &err));
+  CHECK(tok.from_cache);
+  // An authorization row of the request's own (any case) is never replaced.
+  r.grpc_opts.metadata = {{"Authorization", "Bearer mine"}};
+  x = t.ws.expanded(r);
+  REQUIRE(grpc_apply_auth(t.ws, r, x, {}, &tok, &err));
+  CHECK(x.grpc_opts.metadata.size() == 1);
+  // Basic (inherited or own) is sent too; HTTP-only schemes add nothing.
+  SavedRequest b;
+  b.kind = RequestKind::Grpc;
+  b.basic_auth = {true, "bob", "pw"};
+  SavedRequest bx = b;
+  REQUIRE(grpc_apply_auth(t.ws, b, bx, {}, nullptr, &err));
+  REQUIRE(bx.grpc_opts.metadata.size() == 1);
+  CHECK(bx.grpc_opts.metadata[0].second == "Basic Ym9iOnB3");
+  SavedRequest n;
+  n.kind = RequestKind::Grpc;
+  n.auth.type = HttpAuth::Type::Ntlm;
+  SavedRequest nx = n;
+  REQUIRE(grpc_apply_auth(t.ws, n, nx, {}, nullptr, &err));
+  CHECK(nx.grpc_opts.metadata.empty());
+  CHECK(std::string(grpc_auth_unsupported(static_cast<int>(HttpAuth::Type::Ntlm))) == "NTLM");
+  CHECK(std::string(grpc_auth_unsupported(static_cast<int>(HttpAuth::Type::OAuth2))).empty());
+  // No token: false, and the caller does not send.
+  SavedRequest bad = r;
+  bad.id = "grpc-bad";
+  bad.grpc_opts.metadata.clear();
+  bad.auth.oauth2.client_secret = "nope";
+  SavedRequest badx = t.ws.expanded(bad);
+  CHECK_FALSE(grpc_apply_auth(t.ws, bad, badx, {}, &tok, &err));
+  CHECK_THAT(err, ContainsSubstring("invalid_client"));
+  CHECK(badx.grpc_opts.metadata.empty());
 }

@@ -60,6 +60,9 @@ struct OAuth2Hooks {
   // authorization code grant without a cached / refreshable token fails with "authorize first".
   bool interactive = false;
   long authorize_timeout_ms = 300000;  // how long to wait for the browser redirect
+  // Authorization code grant only: called on the worker once the redirect listener is bound,
+  // before the browser opens, with the redirect URI the provider must send the browser back to.
+  std::function<void(const std::string& redirect_uri)> on_listening;
   long request_timeout_ms = 30000;     // token endpoint requests
   const std::atomic<bool>* cancel = nullptr;
   HttpClient* client = nullptr;        // reused for token requests if given (else a local one)
@@ -81,6 +84,25 @@ void oauth2_clear_cache();
 // the request has its own Authorization header) or ?<query_param>=<token> appended to the URL.
 // False with *err when the token or the parameter name cannot be sent safely.
 bool oauth2_apply_token(HttpRequest& req, const OAuth2Config& cfg, const OAuth2Token& t, std::string* err = nullptr);
+
+// gRPC: adds the auth that applies to `x` (`r` resolved and expanded, so its own or inherited
+// auth) as "authorization" metadata, sent on the call and its auto-reflection, unless x already
+// sends authorization metadata (its own row, or a folder's Bearer token / API key header):
+//   OAuth 2.0: "<header prefix> <token>", the token cached, refreshed or fetched as for HTTP
+//              (blocking: call on a worker); the Query param placement does not apply to gRPC.
+//   Basic:     "Basic base64(user:password)".
+// Digest, NTLM, Negotiate and AWS Signature v4 answer HTTP challenges or sign the HTTP request:
+// they are not applied (grpc_auth_unsupported() names them for the UI). *token gets the token
+// step when there was one. False with *err when no token could be had: the call must not go.
+bool grpc_apply_auth(const Workspace& ws, const SavedRequest& r, SavedRequest& x, const OAuth2Hooks& hooks,
+                     OAuth2Result* token, std::string* err);
+// "Digest" etc. when `type` is an auth scheme gRPC requests cannot use, else "".
+const char* grpc_auth_unsupported(int type);
+
+// Whether an authorization code redirect URI can be received here, as the listener checks it:
+// empty (http://127.0.0.1:<free port>/callback) or http:// on 127.0.0.1, localhost or [::1] with
+// an optional fixed port and path. For the editors; *err says what is wrong.
+bool oauth2_redirect_ok(const std::string& uri, std::string* err = nullptr);
 
 // Building blocks (exposed for tests).
 std::string pkce_verifier();                                  // 43 chars, base64url of 32 random bytes

@@ -23,6 +23,7 @@
 
 #include "app/sidebar_files.h"
 #include "app/sidebar_fuzzy.h"
+#include "core/oauth2.h"
 
 namespace watt::app::sidebar {
 
@@ -268,8 +269,19 @@ void apply_auth(SavedRequest& r, const AuthSpec& a, ImportResult& res) {
     o.audience = kv_get(a, {"audience"});
     o.username = kv_get(a, {"username"});
     o.password = kv_get(a, {"password"});
+    // Only a redirect URI watt can receive (loopback http); Postman's default
+    // https://oauth.pstmn.io/v1/callback is dropped and the default free port used instead.
     const std::string redirect = kv_get(a, {"redirect_uri", "redirectUrl", "callbackUrl", "callback_url"});
-    if (starts_with(redirect, "http://127.0.0.1") || starts_with(redirect, "http://localhost")) o.redirect_uri = redirect;
+    if (oauth2_redirect_ok(redirect)) o.redirect_uri = redirect;
+    // PKCE: Insomnia's usePkce, else Postman's grant name ("authorization_code_with_pkce").
+    if (o.grant == OAuth2Config::Grant::AuthorizationCode) {
+      const std::string use = lower_ascii(kv_get(a, {"usePkce"}));
+      o.pkce = !use.empty() ? use == "true" : g.find("pkce") != std::string::npos;
+    }
+    const std::string cauth = lower_ascii(kv_get(a, {"client_authentication", "credentialsInBody"}));
+    if (cauth == "body" || cauth == "true") o.client_auth = OAuth2Config::ClientAuth::Body;
+    if (lower_ascii(kv_get(a, {"addTokenTo"})).find("query") != std::string::npos) o.add_to = OAuth2Config::AddTo::Query;
+    if (const std::string pre = kv_get(a, {"headerPrefix", "tokenPrefix"}); !pre.empty()) o.header_prefix = pre;
   } else {
     res.notes.push_back(r.name + ": " + a.type + " auth is not imported");
   }
@@ -2667,12 +2679,16 @@ Value pm_request_item(const SavedRequest& r, Document::AllocatorType& al) {
                        {"service", r.auth.aws_service}});
   else if (r.auth.type == HttpAuth::Type::OAuth2) {
     const OAuth2Config& o = r.auth.oauth2;
-    const char* grant = o.grant == OAuth2Config::Grant::Password            ? "password_credentials"
-                        : o.grant == OAuth2Config::Grant::AuthorizationCode ? "authorization_code"
-                                                                            : "client_credentials";
+    const bool code = o.grant == OAuth2Config::Grant::AuthorizationCode;
+    const char* grant = o.grant == OAuth2Config::Grant::Password ? "password_credentials"
+                        : code ? (o.pkce ? "authorization_code_with_pkce" : "authorization_code")
+                               : "client_credentials";
     auth_obj("oauth2", {{"grant_type", grant}, {"accessTokenUrl", o.token_url}, {"authUrl", o.auth_url},
-                        {"clientId", o.client_id}, {"clientSecret", o.client_secret}, {"scope", o.scope},
-                        {"username", o.username}, {"password", o.password}});
+                        {"redirect_uri", o.redirect_uri}, {"clientId", o.client_id}, {"clientSecret", o.client_secret},
+                        {"scope", o.scope}, {"audience", o.audience}, {"username", o.username}, {"password", o.password},
+                        {"client_authentication", o.client_auth == OAuth2Config::ClientAuth::Body ? "body" : "header"},
+                        {"addTokenTo", o.add_to == OAuth2Config::AddTo::Query ? "queryParams" : "header"},
+                        {"headerPrefix", o.header_prefix}, {"challengeAlgorithm", o.pkce && code ? "S256" : ""}});
   } else if (r.basic_auth.enabled)
     auth_obj("basic", {{"username", r.basic_auth.user}, {"password", r.basic_auth.password}});
   req.AddMember("method", jv(r.http.method.empty() ? "GET" : r.http.method, al), al);
