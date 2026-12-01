@@ -2451,23 +2451,10 @@ void RequestTab::load_schema_now(const SavedRequest& r) {
   // point it at \\attacker\share\x.proto (NTLM hash leak) or any local file. Paths outside the
   // workspace need the user's approval first; nothing outside is touched before that.
   auto req = std::make_shared<SavedRequest>(ws ? ws->expanded(r) : r);
-  // A server that wants auth for reflection too: an OAuth 2.0 token this session already has
-  // (opening a request never fetches one), or Basic. A send then adds it to the call as well.
-  if (ws && r.proto_files.empty() && r.kind == RequestKind::Grpc) {
-    SavedRequest probe = *req;
-    if (probe.auth.type == HttpAuth::Type::OAuth2) {
-      const auto tok = oauth2_cached_token(*ws, for_inheritance(r));
-      const long long now =
-          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-      if (!tok || !tok->valid(now)) probe.auth.type = HttpAuth::Type::None;  // nothing to add
-    }
-    // grpc_apply_auth() adds nothing when the metadata already has an authorization row.
-    const size_t had = probe.grpc_opts.metadata.size();
-    if ((probe.auth.type == HttpAuth::Type::OAuth2 || probe.basic_auth.enabled) &&
-        grpc_apply_auth(*ws, for_inheritance(r), probe, OAuth2Hooks{}, nullptr, nullptr))
-      for (size_t i = had; i < probe.grpc_opts.metadata.size(); ++i)
-        req->grpc_opts.reflect_metadata.push_back(probe.grpc_opts.metadata[i]);
-  }
+  // No auth (OAuth 2.0 token, Basic) on this load: it runs when a tab opens, without the user
+  // sending anything, and the address may come from a cloned or freshly pulled workspace. A
+  // server that wants auth for reflection gets it from the call's own auto-reflection, which
+  // carries the authorization metadata grpc_apply_auth() added on Send.
   if (ws && !r.proto_files.empty()) {
     Workspace::SchemaPlan plan = ws->schema_plan(r);
     if (!plan.invalid.empty()) {

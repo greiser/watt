@@ -957,7 +957,8 @@ The **Auth** tab sets how a gRPC call authenticates:
 OAuth 2.0 works as on the HTTP Auth tab (see [OAuth 2.0](#oauth-20)): the same grants and fields,
 including the redirect URI and PKCE, and the same **Get new token** and **Clear token** buttons.
 The token always goes in metadata (there is no query parameter in gRPC), and it is also sent with
-the server reflection request. Each call gets a valid token first: from the cache, by refreshing
+the reflection request the call makes. Opening a request never sends a token or any other auth:
+if the server needs auth for reflection, the method list fills in after the first **Send**. Each call gets a valid token first: from the cache, by refreshing
 it, or with a new token request. The response's timing shows that step as **Auth / token**:
 
 ![A gRPC call with an OAuth 2.0 token](images/grpc-oauth-response.png)
