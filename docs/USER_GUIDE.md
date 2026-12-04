@@ -1,6 +1,6 @@
 # watt User Guide
 
-**Web API Testing Toolkit (watt) 1.0.1 for Windows**
+**Web API Testing Toolkit (watt) 1.0.2 for Windows**
 
 watt is a fast, native Windows desktop tool for calling and testing web APIs: REST over HTTP/1.1
 and HTTP/2, gRPC (including gRPC-Web), WebSocket, Server-Sent Events and GraphQL. It runs as a
@@ -50,7 +50,7 @@ running against a small demo API.
 
 watt is portable: there is no installer.
 
-1. Download `watt-1.0.1-windows-x64.zip`.
+1. Download `watt-1.0.2-windows-x64.zip`.
 2. Unzip it to any folder.
 3. Run `watt.exe`. Keep the DLL files next to it.
 
@@ -988,7 +988,7 @@ token. The collection runner and `watt --run` get tokens for gRPC calls the same
 | drop unknown request fields | off | Drop fields the schema does not know instead of failing. |
 | Authority | | Override the `:authority` header. With TLS it is also the server name. |
 | User agent | | A prefix for the user agent. |
-| Keepalive | 0 (off) | Seconds between HTTP/2 keepalive pings. |
+| Keepalive | 0 (every 5 min during a call) | Seconds between HTTP/2 keepalive pings. A stream whose connection dies without being closed (the server host goes away, a proxy or NAT drops the connection, the PC sleeps) ends with UNAVAILABLE once a ping goes unanswered. 0 pings every 5 minutes while a call is open, the shortest interval gRPC servers accept by default; set a shorter one only if the server allows it. |
 | Max message | 0 (unlimited) | The largest message sent or received, in MB. |
 | Skip certificate verification | off | Like grpcurl's `-insecure`. |
 | Server name | | The name for SNI and the certificate check. |
@@ -1470,6 +1470,15 @@ shows the URI watt listened on during the last attempt.
 **"OAuth 2.0: … authorize first".** A request with the authorization code grant needs you to sign
 in once: click **Get new token** on its Auth tab. `watt --run` cannot open a browser, and tokens are
 never written to disk, so automated runs need the client credentials or password grant.
+
+**A stream stays open after the server ended it.** When a server ends a call, it sends a status,
+and the stream ends at once. If the stream stays open, either the server never finished the call
+(removing a subscriber from a list does not end the call; the handler has to return), or the
+connection died without a close ever reaching watt. watt notices a dead connection when a ping
+goes unanswered, and the call ends with UNAVAILABLE "the connection stopped responding": about
+20 seconds after the last message when messages were arriving, otherwise at the next keepalive
+ping (within about 5 minutes by default, or sooner with a shorter **Keepalive** on the Options tab,
+if the server allows it). **Cancel** ends the stream at any time.
 
 **gRPC-Web: "no client or bidi streaming".** gRPC-Web supports only unary and server streaming
 calls. Turn **gRPC-Web** off to call the server directly. If the address is a native gRPC port,

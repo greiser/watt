@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2
+
+Bug fix.
+
+- A gRPC stream whose connection dies without being closed (the server host goes away, a proxy or
+  NAT drops the connection) no longer stays open forever. watt now sends HTTP/2 keepalive pings
+  while a call is open (every 5 minutes unless the Keepalive option says otherwise) and times every
+  ping, so such a call ends with UNAVAILABLE "the connection stopped responding": about 20 seconds
+  after its last message when messages were arriving, otherwise at the next ping.
+
 ## 1.0.1
 
 Bug fixes.

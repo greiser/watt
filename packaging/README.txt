@@ -1,4 +1,4 @@
-Web API Testing Toolkit (watt) 1.0.1 for Windows
+Web API Testing Toolkit (watt) 1.0.2 for Windows
 ===============================================
 
 A fast, native tool for calling and testing REST, gRPC, WebSocket and GraphQL APIs.

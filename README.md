@@ -3,7 +3,7 @@
 <h1 align="center">Web API Testing Toolkit (watt)</h1>
 
 <p align="center">A fast, native Windows tool for calling and testing REST, gRPC, WebSocket and GraphQL APIs.<br>
-Version 1.0.1</p>
+Version 1.0.2</p>
 
 watt is a desktop API client for engineers, in the space of Postman, Insomnia, Bruno and BloomRPC.
 It is a single native C++ / wxWidgets process: the window is up in about 0.2 s, it idles in about
@@ -52,7 +52,7 @@ The [user guide](docs/USER_GUIDE.md) describes every feature, with screenshots.
 
 ## Install
 
-Download `watt-1.0.1-windows-x64.zip`, unzip it anywhere and run `watt.exe`. Nothing else needs
+Download `watt-1.0.2-windows-x64.zip`, unzip it anywhere and run `watt.exe`. Nothing else needs
 installing. Requirements: Windows 10 or 11, 64-bit. HTML previews use the Microsoft Edge WebView2
 runtime, which is included in Windows 11 and current Windows 10; without it watt shows a simpler
 HTML view.
@@ -77,7 +77,7 @@ vcpkg set up:
 ```powershell
 .\build.ps1                    # build\release\watt.exe
 .\test.ps1                     # all test suites
-.\packaging\package.ps1        # dist\watt-1.0.1-windows-x64.zip
+.\packaging\package.ps1        # dist\watt-1.0.2-windows-x64.zip
 ```
 
 ## Repository layout

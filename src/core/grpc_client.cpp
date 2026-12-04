@@ -2529,12 +2529,26 @@ struct GrpcClient::Impl {
       args.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, ms);
       args.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, ms);
     }
-    if (t.keepalive_ms > 0) {
-      args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, static_cast<int>(std::min<long>(t.keepalive_ms, INT32_MAX)));
-      args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, 20000);
-      args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
-      args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
-    }
+    // Keepalive pings are how a call learns that its connection died without a FIN or RST ever
+    // arriving (the server host went away, a proxy or NAT dropped the connection, the PC slept):
+    // without them a quiet server stream stays open forever. Unset, a ping goes out every
+    // kDefaultKeepaliveMs while a call is open, the shortest interval grpc-go, grpc-java and gRPC
+    // core servers accept by default (faster pings earn GOAWAY "too_many_pings", which would end
+    // healthy quiet streams). No pings on an idle channel then. Unlimited pings without data: a
+    // server stream sends nothing after its request, and the default limit of 2 would end the
+    // pings after the first ones. A dead connection is noticed within interval + timeout.
+    // Without keepalive, gRPC core times no ping at all. With it, every ping gets a timeout,
+    // including the BDP pings it sends while messages arrive; set that to the keepalive timeout
+    // (the default is 1 minute). gRPC core sends one ping at a time, so a BDP ping left unanswered
+    // by a dead peer also blocks the keepalive ping: a stream that dies mid-flow is caught by this
+    // timeout, about 20 s after its last message.
+    const long keepalive_ms = t.keepalive_ms > 0 ? t.keepalive_ms : kDefaultKeepaliveMs;
+    const int ping_timeout_ms = static_cast<int>(std::clamp<long>(keepalive_ms, 1000, 20000));
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, static_cast<int>(std::min<long>(keepalive_ms, INT32_MAX)));
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, ping_timeout_ms);
+    args.SetInt("grpc.http2.ping_timeout_ms", ping_timeout_ms);  // GRPC_ARG_PING_TIMEOUT_MS (internal header)
+    args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
+    if (t.keepalive_ms > 0) args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
     if (!t.user_agent.empty()) args.SetUserAgentPrefix(t.user_agent);
     // :authority is what the user set, else the host:port they typed when the URI was rewritten.
     // The TLS name (SNI + certificate check) is server_name, else that authority, else the host.
@@ -3650,6 +3664,12 @@ struct GrpcCall::Core {
     resp.status_code = static_cast<int>(status.error_code());
     resp.status_name = status_name(resp.status_code);
     resp.status_message = status.error_message();
+    // gRPC core's words for a peer that stopped answering pings (see make_channel's keepalive).
+    if (status.error_code() == grpc::StatusCode::UNAVAILABLE &&
+        (resp.status_message == "ping timeout" || resp.status_message == "keepalive timeout"))
+      resp.status_message += ": the connection stopped responding (no answer to an HTTP/2 ping), so the call "
+                             "was ended. The server or something between (a proxy, NAT, the network) dropped the "
+                             "connection without closing it.";
     resp.error_details = decode_status_details(status.error_details(), schema.get(), any_fetch ? &any_fetch : nullptr);
     resp.headers = convert_metadata(ctx.GetServerInitialMetadata());
     resp.trailers = convert_metadata(ctx.GetServerTrailingMetadata());

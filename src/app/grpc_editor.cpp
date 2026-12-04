@@ -1509,7 +1509,10 @@ class GrpcEditor : public wxPanel, public GrpcEditorPanel {
     user_agent_->SetToolTip("Prepended to the gRPC user-agent (grpcurl -user-agent)");
     label("Keepalive");
     keepalive_ =
-        spin(86400, 0, 0, "seconds between pings  (0 = off)", "HTTP/2 keepalive ping interval (grpcurl -keepalive-time)");
+        spin(86400, 0, 0, "seconds between pings  (0 = every 5 min during a call)",
+             "HTTP/2 keepalive ping interval (grpcurl -keepalive-time). The pings are how a stream notices that "
+             "its connection died without being closed; 0 pings every 5 minutes while a call is open, the "
+             "shortest interval servers accept by default.");
     label("Max message");
     max_msg_ = spin(2047, 0, 0, "MB  (0 = unlimited)", "Largest message sent or received (grpcurl -max-msg-sz)");
     return false;

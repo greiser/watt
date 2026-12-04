@@ -5,6 +5,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
 #include <windows.h>
 
 #include <rapidjson/document.h>
@@ -492,6 +493,100 @@ TEST_CASE("cancel aborts an in-flight call", "[grpc][cancel]") {
     auto r = c.invoke(t, "/watt.test.Echo/Say", R"({"message":"ok"})", {});
     CHECK(r.ok);
   }
+}
+
+namespace {
+// A TCP proxy in front of the test server that can go silent: after mute(), nothing is forwarded
+// either way, but both sockets stay open, so no FIN or RST ever reaches the client (a server host
+// that went away, a proxy or NAT that dropped the connection).
+class SilentProxy {
+ public:
+  explicit SilentProxy(int upstream_port) : up_(upstream_port) {
+    WSADATA wd;
+    WSAStartup(MAKEWORD(2, 2), &wd);
+    ls_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(bind(ls_, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0);
+    int len = sizeof a;
+    getsockname(ls_, reinterpret_cast<sockaddr*>(&a), &len);
+    port_ = ntohs(a.sin_port);
+    listen(ls_, 4);
+    th_.emplace_back([this] { accept_loop(); });
+  }
+  ~SilentProxy() {
+    stop_ = true;
+    closesocket(ls_);
+    {
+      std::lock_guard lk(mu_);
+      for (SOCKET s : socks_) closesocket(s);
+    }
+    for (auto& t : th_)
+      if (t.joinable()) t.join();
+  }
+  int port() const { return port_; }
+  void mute() { muted_ = true; }
+
+ private:
+  void accept_loop() {
+    for (;;) {
+      SOCKET c = accept(ls_, nullptr, nullptr);
+      if (c == INVALID_SOCKET || stop_) return;
+      SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      sockaddr_in a{};
+      a.sin_family = AF_INET;
+      a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      a.sin_port = htons(static_cast<u_short>(up_));
+      connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+      std::lock_guard lk(mu_);
+      socks_.push_back(c);
+      socks_.push_back(s);
+      th_.emplace_back([this, c, s] { pump(c, s); });
+      th_.emplace_back([this, c, s] { pump(s, c); });
+    }
+  }
+  void pump(SOCKET from, SOCKET to) {
+    char buf[16384];
+    for (;;) {
+      int n = recv(from, buf, sizeof buf, 0);
+      if (n <= 0) return;
+      if (!muted_ && send(to, buf, n, 0) != n) return;
+    }
+  }
+  int up_, port_ = 0;
+  SOCKET ls_;
+  std::atomic<bool> stop_{false}, muted_{false};
+  std::mutex mu_;
+  std::vector<SOCKET> socks_;
+  std::vector<std::thread> th_;
+};
+}  // namespace
+
+TEST_CASE("a server stream whose connection goes silent ends with UNAVAILABLE", "[grpc][stream][keepalive]") {
+  // Nothing closes the connection: only pings can tell (without keepalive, gRPC core times no
+  // ping and this call never ended). With the default 5-minute keepalive the same happens about
+  // 20 s after the last message when a BDP ping was in flight, else after 5 minutes + 20 s: too
+  // slow and too variable for a test, so this one sets a short interval.
+  const std::string up = TestServer::get().address();
+  SilentProxy proxy(std::stoi(up.substr(up.rfind(':') + 1)));
+  GrpcClient c;
+  REQUIRE(c.load_proto_files({(proto_dir() / "test.proto").string()}, {}).ok);
+  GrpcTarget t;
+  t.address = "127.0.0.1:" + std::to_string(proxy.port());
+  t.keepalive_ms = 500;  // the ping timeout follows it: min(interval, 20 s), at least 1 s
+  GrpcCallOptions o;
+  o.deadline_ms = 0;
+  std::atomic<int> seen{0};
+  auto r = c.invoke(t, "/watt.test.Echo/Count", R"({"count":100000,"intervalMs":50})", o,
+                    [&](const GrpcMessageEvent&) {
+                      if (++seen == 3) proxy.mute();
+                    });
+  INFO(r.status_message);
+  CHECK(r.status_name == "UNAVAILABLE");
+  CHECK(r.status_message.find("the connection stopped responding") != std::string::npos);
+  CHECK(seen >= 3);
+  CHECK(r.timing.total_ms < 5000);
 }
 
 // ---------------------------------------------------------------- benchmarks (hidden; run explicitly)

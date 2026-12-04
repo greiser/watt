@@ -19,6 +19,10 @@
 
 namespace watt {
 
+// Keepalive interval when GrpcTarget::keepalive_ms is 0: 5 minutes, the shortest that gRPC servers
+// accept by default (grpc-go, grpc-java and gRPC core answer faster pings with GOAWAY).
+inline constexpr long kDefaultKeepaliveMs = 300000;
+
 struct GrpcTarget {
   std::string address;          // host:port (dns names, IPv4, [IPv6]; unix:/ipv4:/ipv6: URIs pass through)
   bool tls = false;
@@ -30,7 +34,10 @@ struct GrpcTarget {
   std::string client_key_pem;   // optional mTLS client private key
   // Channel options (each distinct combination gets its own cached channel).
   long connect_timeout_ms = 0;  // give up connecting after this long; 0 = 20 s (or the call deadline)
-  long keepalive_ms = 0;        // HTTP/2 keepalive ping interval; 0 = off
+  // HTTP/2 keepalive ping interval. 0 = kDefaultKeepaliveMs, and only while a call is open; set,
+  // pings also go out on an idle channel. A connection that stops answering ends its calls with
+  // UNAVAILABLE after one interval plus a timeout of min(interval, 20 s).
+  long keepalive_ms = 0;
   int max_message_bytes = 0;    // largest message sent or received; 0 = unlimited
   std::string user_agent;       // prepended to gRPC's own user-agent
   // gRPC-Web (as BloomRPC / Postman offer it): calls go over HTTP/1.1 or HTTP/2 to a gRPC-Web
