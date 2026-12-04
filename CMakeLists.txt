@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(watt VERSION 1.0.0
+project(watt VERSION 1.0.1
   DESCRIPTION "Web API Testing Toolkit: a native REST, gRPC and WebSocket API tester"
   LANGUAGES CXX)
 set(WATT_PRODUCT_NAME "Web API Testing Toolkit")

@@ -211,7 +211,7 @@ void StatusStrip::set_busy(const std::string& label, Clock::time_point since) {
 }
 
 void StatusStrip::on_paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& th = Theme::get();
   const wxRect cr = GetClientRect();
   dc.SetBackground(wxBrush(th.bg));
@@ -399,10 +399,30 @@ Waterfall::Waterfall(wxWindow* parent) : wxWindow(parent, wxID_ANY) {
 
   Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { Refresh(false); e.Skip(); });
   wait_timer_.SetOwner(this);
-  Bind(wxEVT_TIMER, [this](wxTimerEvent&) { Refresh(false); }, wait_timer_.GetId());
+  // The timer moves the waiting / streaming rows (clock, sweep, growing transfer). A previous
+  // run's figures shown dimmed meanwhile do not change: they are not repainted 15 times a second
+  // (a full redraw of the phase table that often flickered on the composited window).
+  Bind(wxEVT_TIMER, [this](wxTimerEvent&) { if (!cur_.valid) Refresh(false); }, wait_timer_.GetId());
 }
 
 void Waterfall::set_live(double first_ms, uint64_t bytes, size_t msgs) {
+  // The first message of a gRPC call: the previous run's figures (dimmed, "previous run") give
+  // way to this call's live rows. A stream can run for minutes; the earlier run (perhaps a
+  // failure, a different outcome) must not stand in for it all that time. (HTTP: the response's
+  // head replaces them, see set().)
+  if (msgs > 0 && first_ms >= 0 && waiting_ && cur_.valid) {
+    const bool resize = row_count(cur_) != static_cast<int>(cur_.phases.size());
+    reserve_rows_ = static_cast<int>(cur_.phases.size());  // the height stays
+    cur_ = TimingModel{};
+    has_prev_ = false;
+    stale_ = false;
+    hover_ = -2;
+    UnsetToolTip();
+    if (resize) {
+      InvalidateBestSize();
+      GetParent()->Layout();
+    }
+  }
   live_first_ms_ = first_ms;
   live_bytes_ = bytes;
   live_msgs_ = msgs;
@@ -471,7 +491,7 @@ void Waterfall::paint_waiting(wxDC& dc) {
   dc.DrawText(title, pad, (header_h() - te.y) / 2);
   dc.SetFont(GetFont());
   dc.SetTextForeground(cancelled_ ? th.warn : th.accent);
-  const bool grpc = reserve_rows_ == 8;
+  const bool grpc = grpc_rows_;
   const bool paced = grpc && paced_sent_ >= 0;
   // Canceled after body data arrived: what was seen until the cancel stays drawn (frozen).
   const bool got = live_first_ms_ >= 0;
@@ -677,7 +697,7 @@ wxSize Waterfall::DoGetBestClientSize() const {
   // Collapsed: the header line alone (with the stacked bar and the total in it).
   if (collapsed()) return wxSize(FromDIP(200), header_h() + FromDIP(2));
   const int base = cur_.valid ? static_cast<int>(cur_.phases.size()) : reserve_rows_;
-  const bool grpc = cur_.valid ? cur_.kind == "grpc" : reserve_rows_ == 8;
+  const bool grpc = cur_.valid ? cur_.kind == "grpc" : grpc_rows_;
   // One floor for every tab: switching tabs moves nothing either. It starts at the rows of a
   // request with a pre-request and a post-response script (Pre-script + 10 phases + Post-script),
   // so the tab strip sits at the same height on a plain request, a scripted one and a canceled
@@ -698,6 +718,7 @@ wxSize Waterfall::DoGetBestClientSize() const {
 }
 
 void Waterfall::reserve(int rows) {
+  grpc_rows_ = rows == 8;
   if (reserved_ && (cur_.valid || rows == reserve_rows_)) return;
   reserved_ = true;
   reserve_rows_ = rows;
@@ -788,7 +809,10 @@ constexpr const char* kBrokenAxisTip =
 }  // namespace
 
 void Waterfall::on_paint() {
-  wxAutoBufferedPaintDC dc(this);
+  // A real memory buffer, here and in every custom-painted widget: wxAutoBufferedPaintDC is a
+  // plain wxPaintDC on MSW in wx 3.3 (it counts on WS_EX_COMPOSITED, which does not hold up), and
+  // the timer-driven repaints of a stream showed half-drawn frames (rows missing, blank bands).
+  wxBufferedPaintDC dc(this);
   // Safety net: a layout made before the collapsed choice changed (e.g. while this tab was
   // hidden) would leave a gap or overlap; fix it on the first paint.
   if (laid_collapsed_ != collapsed()) CallAfter([this] { relayout(); });
@@ -1247,7 +1271,7 @@ void TabStrip::set_note(const std::string& note) {
 }
 
 void TabStrip::on_paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& th = Theme::get();
   const wxRect cr = GetClientRect();
   dc.SetBackground(wxBrush(th.bg));
@@ -1488,7 +1512,7 @@ void ChipBar::set_note(const std::string& note, Tone tone) {
 }
 
 void ChipBar::on_paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& th = Theme::get();
   const wxRect cr = GetClientRect();
   dc.SetBackground(wxBrush(th.bg));

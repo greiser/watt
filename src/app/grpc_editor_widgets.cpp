@@ -104,7 +104,7 @@ wxSize FlatButton::DoGetBestClientSize() const {
 }
 
 void FlatButton::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme t = theme();
   const wxSize sz = GetClientSize();
   const wxColour parent_bg = GetParent()->GetBackgroundColour();
@@ -233,7 +233,7 @@ wxSize CheckBox::DoGetBestClientSize() const {
 }
 
 void CheckBox::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme t = theme();
   const wxSize sz = GetClientSize();
   dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
@@ -399,7 +399,7 @@ void TabStrip::layout_tabs(wxDC& dc) {
 }
 
 void TabStrip::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme th = theme();
   dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
   dc.Clear();

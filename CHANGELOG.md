@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.1
+
+Bug fixes.
+
+- The timing panel no longer flickers while a gRPC stream runs. Custom-drawn parts of the window
+  (the timing panel, the status line, the tab strips) are now drawn off-screen and shown whole, so
+  no half-drawn frame reaches the screen.
+- During a gRPC call sent again, the timing panel switches to the call's live progress as soon as
+  the first message arrives, instead of showing the previous run's figures (for example those of a
+  TLS failure) until the call ends.
+- The timing panel of a gRPC call whose previous run had a Reflection or Auth / token row shows
+  the gRPC phases while it waits or after a cancel, not the HTTP ones.
+
 ## 1.0.0
 
 First release of the Web API Testing Toolkit (watt) for Windows 10 and 11 (64-bit).

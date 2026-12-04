@@ -175,7 +175,7 @@ void SectionPane::set_max_rows(int n) {
 }
 
 void SectionPane::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const wxSize sz = GetClientSize();
   const wxColour bg = window_colour(), fg = text_colour(), dim = dim_colour();
   dc.SetBackground(wxBrush(bg));

@@ -149,7 +149,7 @@ wxSize FlatButton::DoGetBestClientSize() const {
 }
 
 void FlatButton::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& t = Theme::get();
   const wxSize sz = GetClientSize();
   wxColour parent_bg = GetParent()->GetBackgroundColour();
@@ -358,7 +358,7 @@ wxSize CheckButton::DoGetBestClientSize() const {
 }
 
 void CheckButton::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& t = Theme::get();
   const wxSize sz = GetClientSize();
   dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
@@ -520,7 +520,7 @@ void TabStrip::layout_tabs(wxDC& dc) {
 }
 
 void TabStrip::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& th = Theme::get();
   dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
   dc.Clear();
@@ -648,7 +648,7 @@ void RadioStrip::layout(wxDC& dc) {
 }
 
 void RadioStrip::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& th = Theme::get();
   dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
   dc.Clear();
@@ -938,7 +938,7 @@ void PickPopup::close() {
 }
 
 void PickPopup::paint() {
-  wxAutoBufferedPaintDC dc(this);
+  wxBufferedPaintDC dc(this);
   const Theme& t = Theme::get();
   const wxSize sz = GetClientSize();
   const wxColour bg = t.dark ? wxColour(0x25, 0x25, 0x26) : t.field;

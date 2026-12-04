@@ -133,7 +133,7 @@ class HeadView : public wxWindow {
 
  private:
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const auto& th = rv::Theme::get();
     dc.SetBackground(wxBrush(th.bg));
     dc.Clear();
@@ -346,7 +346,7 @@ class Canvas : public wxScrolledCanvas {
     SetScrollRate(0, FromDIP(12));
     mono_ = wxFont(wxFontInfo(GetFont().GetPointSize()).Family(wxFONTFAMILY_TELETYPE).FaceName("Consolas"));
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-      wxAutoBufferedPaintDC dc(this);
+      wxBufferedPaintDC dc(this);
       DoPrepareDC(dc);
       const int h = draw(dc);
       if (h != height_) {

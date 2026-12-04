@@ -574,7 +574,7 @@ class MsgList : public wxWindow {
     SetScrollbar(wxVERTICAL, static_cast<int>(top_), visible_rows(), static_cast<int>(count()));
   }
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const Theme& th = Theme::get();
     const wxSize cs = GetClientSize();
     dc.SetBackground(wxBrush(bg_));

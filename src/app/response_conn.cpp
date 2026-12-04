@@ -164,7 +164,7 @@ class InfoPopup : public wxPopupTransientWindow {
   }
 
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const Theme& th = Theme::get();
     const wxColour panel = th.dark ? blend(th.bg, th.fg, 0.06) : th.bg;
     dc.SetBackground(wxBrush(panel));

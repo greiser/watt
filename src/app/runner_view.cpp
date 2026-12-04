@@ -257,7 +257,7 @@ class AccentButton : public wxWindow {
     if (IsEnabled() && on_click) on_click();
   }
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const auto& th = rv::Theme::get();
     dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
     dc.Clear();
@@ -401,7 +401,7 @@ class SummaryStrip : public wxWindow {
 
  private:
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const auto& th = rv::Theme::get();
     dc.SetBackground(wxBrush(th.bg));
     dc.Clear();
@@ -725,7 +725,7 @@ class GridHeader : public wxWindow {
     SetCursor(edge_at(e.GetX()) >= 0 ? wxCursor(wxCURSOR_SIZEWE) : wxCursor(wxCURSOR_HAND));
   }
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const auto& th = rv::Theme::get();
     dc.SetBackground(wxBrush(th.bg));
     dc.Clear();
@@ -1386,7 +1386,7 @@ class TimeChart : public wxWindow {
     return std::min(static_cast<int>(b_.size()) - 1, static_cast<int>(t / bucket_ms_));
   }
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const auto& th = rv::Theme::get();
     dc.SetBackground(wxBrush(th.bg));
     dc.Clear();

@@ -170,6 +170,7 @@ class Waterfall : public wxWindow {
   // What is known while waiting, before the engine's breakdown arrives: the first byte / message
   // came at first_ms after the send (< 0: nothing yet), with `bytes` body bytes (HTTP) or `msgs`
   // messages (gRPC) so far. The phases before it are drawn as done, the transfer as running.
+  // The first gRPC message (msgs > 0) replaces a previous run's figures still shown dimmed.
   void set_live(double first_ms, uint64_t bytes, size_t msgs);
   // While waiting on a user-paced (Manual) stream: `sent` messages went out, `ended`: End was
   // clicked. Before the first one the rows say the stream is open and idle, not "waiting for the
@@ -207,6 +208,10 @@ class Waterfall : public wxWindow {
   bool short_ = false, short_open_ = false;
   bool collapsed() const;
   int reserve_rows_ = 10;
+  // The rows of the waiting / canceled views are gRPC's (8, as reserve(8) said), not HTTP's.
+  // Not read off reserve_rows_: that takes the row count of the figures shown last (a gRPC
+  // model with Reflection or Auth / token rows has 9 or 10).
+  bool grpc_rows_ = false;
   std::vector<std::pair<wxRect, std::string>> tips_;
   int hover_ = -2;
   wxRect mute_;  // a clicked spot whose popover is open: no tooltip there until the mouse leaves it

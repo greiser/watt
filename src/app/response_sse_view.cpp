@@ -166,7 +166,7 @@ class SseList : public wxWindow {
     Refresh(false);
   }
   void paint() {
-    wxAutoBufferedPaintDC dc(this);
+    wxBufferedPaintDC dc(this);
     const Theme& th = Theme::get();
     const wxSize cs = GetClientSize();
     dc.SetBackground(wxBrush(bg_));

@@ -386,7 +386,7 @@ class FramePanel : public wxPanel {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetBackgroundColour(fill);
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-      wxAutoBufferedPaintDC dc(this);
+      wxBufferedPaintDC dc(this);
       dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
       dc.Clear();
       dc.SetPen(wxPen(focus_ ? Theme::get().accent : border_, FromDIP(1)));

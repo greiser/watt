@@ -49,7 +49,7 @@ class Frame : public wxPanel {
   explicit Frame(wxWindow* parent) : wxPanel(parent, wxID_ANY) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-      wxAutoBufferedPaintDC dc(this);
+      wxBufferedPaintDC dc(this);
       const auto& t = http_editor::Theme::get();
       dc.SetBackground(wxBrush(t.bg));
       dc.Clear();
