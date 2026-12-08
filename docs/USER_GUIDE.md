@@ -1,6 +1,6 @@
 # watt User Guide
 
-**Web API Testing Toolkit (watt) 1.0.2 for Windows**
+**Web API Testing Toolkit (watt) 1.0.3 for Windows**
 
 watt is a fast, native Windows desktop tool for calling and testing web APIs: REST over HTTP/1.1
 and HTTP/2, gRPC (including gRPC-Web), WebSocket, Server-Sent Events and GraphQL. It runs as a
@@ -50,7 +50,7 @@ running against a small demo API.
 
 watt is portable: there is no installer.
 
-1. Download `watt-1.0.2-windows-x64.zip`.
+1. Download `watt-1.0.3-windows-x64.zip`.
 2. Unzip it to any folder.
 3. Run `watt.exe`. Keep the DLL files next to it.
 

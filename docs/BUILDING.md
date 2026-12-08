@@ -13,7 +13,7 @@ C:\vcpkg\vcpkg install --classic --triplet x64-windows "grpc[codegen]" protobuf 
 cd <your clone of watt>
 .\build.ps1                      # -> build\release\watt.exe
 .\test.ps1                       # all test suites
-.\packaging\package.ps1          # -> dist\watt-1.0.2-windows-x64.zip
+.\packaging\package.ps1          # -> dist\watt-1.0.3-windows-x64.zip
 ```
 
 The rest of this guide explains each step, the options, and what to do when something fails.

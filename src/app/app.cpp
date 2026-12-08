@@ -217,6 +217,23 @@ class App : public wxApp {
     }
     if (t.file.empty())
       if (const wchar_t* e = _wgetenv(L"WATT_STARTUP_TRACE"); e && *e) t.file = e;
+    // Leave the directory watt was started from (`cd cloned-repo; watt .` would keep the repo):
+    // Windows searches the current directory for programs and libraries, so a copy planted there
+    // must never be found. Paths given relative to it are made absolute first.
+    {
+      std::error_code ec;
+      auto absolutize = [&](std::wstring& s) {
+        if (!s.empty()) s = std::filesystem::absolute(s, ec).wstring();
+      };
+      if (!ws.empty()) ws = std::filesystem::absolute(ws, ec);
+      absolutize(t.file);
+      absolutize(t.self_test);
+      // Documents: where file dialogs without a folder of their own then open.
+      const std::wstring docs = wxStandardPaths::Get().GetDocumentsDir().ToStdWstring();
+      wchar_t sys[MAX_PATH];
+      if (docs.empty() || !SetCurrentDirectoryW(docs.c_str()))
+        if (const UINT n = GetSystemDirectoryW(sys, MAX_PATH); n > 0 && n < MAX_PATH) SetCurrentDirectoryW(sys);
+    }
     t.on = !t.file.empty() || !t.first_url.empty();
     startup::mark("oninit");
     if (ws.empty()) {

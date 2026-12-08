@@ -38,6 +38,7 @@ BEGIN
       VALUE "OriginalFilename", "watt.exe"
       VALUE "FileVersion", WATT_VERSION_TEXT
       VALUE "ProductVersion", WATT_VERSION_TEXT
+      VALUE "LegalCopyright", "Copyright (c) 2026 Greg Reiser"
     END
   END
   BLOCK "VarFileInfo"

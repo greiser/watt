@@ -2575,6 +2575,29 @@ std::string import_summary(const ImportResult& r, const ImportWritten& w) {
 
 namespace {
 
+// Text for one comment line of a pasted script: line breaks (CR, LF, VT, FF, NEL, U+2028/9) and
+// other control characters become spaces, so nothing after them runs as a command.
+std::string comment_line(std::string_view s) {
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    if (c < 0x20 || c == 0x7F) {
+      o += ' ';
+    } else if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x85) {
+      o += ' ';
+      ++i;
+    } else if (c == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+               (static_cast<unsigned char>(s[i + 2]) == 0xA8 || static_cast<unsigned char>(s[i + 2]) == 0xA9)) {
+      o += ' ';
+      i += 2;
+    } else {
+      o += s[i];
+    }
+  }
+  return o;
+}
+
 std::string new_id() {
   static thread_local std::mt19937_64 g{std::random_device{}() ^
                                         static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())};
@@ -2845,7 +2868,9 @@ ExportResult export_curl(const Workspace& ws, const fs::path& folder, CurlShell 
       }
       const SavedRequest x = ws.expanded(*r);
       if (!res.text.empty()) res.text += "\n";
-      res.text += comment + prefix + r->name + "\n";
+      // The name is workspace text: a line break in it would end the comment and turn the rest
+      // into a command of the pasted script, so it is written as one line.
+      res.text += comment + comment_line(prefix + r->name) + "\n";
       res.text += x.kind == RequestKind::Grpc ? to_grpcurl_command(x) : to_curl_command(x, shell);
       res.text += "\n";
       ++res.requests;

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.3
+
+Security fixes. Each needs a workspace, collection or server prepared by someone else, plus an
+action by the user.
+
+- Copy as curl on a folder or workspace writes each request's name into a `#` (or `REM`) comment
+  above its command. A name with a line break (from a cloned workspace or an imported collection)
+  could end that comment and add its own commands to the pasted script. Line breaks and other
+  control characters in the name now become spaces.
+- Copy as PowerShell notes a repeated header in a `#` comment, which a header name with a line
+  break could end in the same way. Copy as code now leaves out any header whose name or value
+  has a line break (such a header is never sent either) and keeps the note on one line.
+- Reveal in Explorer, Open folder and Open in Terminal started `explorer.exe`, `wt.exe` and
+  `cmd.exe` by name. Windows looks for such a program in the current directory first, so with
+  watt started from a shell inside a cloned folder (`cd repo`, `watt .`), a program of that name
+  planted in the folder could run. They are now started by full path, and watt moves its own
+  current directory to Documents at start-up, after making the paths given to it absolute.
+- Without the Edge WebView2 runtime, the HTML Preview, the Visualize tab and the docs Preview
+  fall back to a simple renderer, which loaded the images a page refers to. An image at
+  `file://host/share/...` made Windows connect to that host and sign in with the user's
+  credentials (NTLM). The simple renderer now opens nothing a page refers to, apart from
+  `data:` images, as the Edge preview already did.
+- The copyright notice (LICENSE, and the version information of `watt.exe`) names Greg Reiser.
+
 ## 1.0.2
 
 Bug fix.

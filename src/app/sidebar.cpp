@@ -40,6 +40,7 @@
 #include <commctrl.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <uxtheme.h>
 #pragma comment(lib, "uxtheme.lib")
 
@@ -92,6 +93,36 @@ using namespace sidebar;
 
 constexpr char kReqExt[] = ".req.json";
 constexpr size_t kMaxRecent = 8;
+
+// Windows tools are started by full path. wxExecute hands a bare name to CreateProcess, which
+// looks in the current directory before System32, the Windows folder and PATH; watt started from
+// a shell keeps that shell's directory (often a cloned repo), so a bare "explorer.exe" could run a
+// copy planted there.
+wxString quoted_tool(const fs::path& exe) { return "\"" + wxString(exe.wstring()) + "\""; }
+
+fs::path windows_dir_tool(const wchar_t* name, bool system32) {
+  wchar_t buf[MAX_PATH];
+  const UINT n = system32 ? GetSystemDirectoryW(buf, MAX_PATH) : GetWindowsDirectoryW(buf, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return {};
+  return fs::path(std::wstring(buf, n)) / name;
+}
+
+// Explorer showing `target` (a folder), or with `target` selected.
+void launch_explorer(const fs::path& target, bool select) {
+  const fs::path exe = windows_dir_tool(L"explorer.exe", false);
+  if (exe.empty()) return;
+  wxExecute(quoted_tool(exe) + (select ? " /select,\"" : " \"") + wxString(target.wstring()) + "\"", wxEXEC_ASYNC);
+}
+
+// Windows Terminal's app execution alias (%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe).
+fs::path windows_terminal() {
+  PWSTR dir = nullptr;
+  fs::path p;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &dir)) && dir)
+    p = fs::path(dir) / L"Microsoft" / L"WindowsApps" / L"wt.exe";
+  CoTaskMemFree(dir);
+  return p;
+}
 
 std::string u8(const fs::path& p) {
   const auto s = p.u8string();
@@ -3050,7 +3081,7 @@ class Sidebar : public wxPanel, public SidebarPanel {
       case kCopy: copy_text(m.url); break;
       case kReveal: {
         const fs::path f = m.folder.empty() ? ws_->root() : m.folder;
-        wxExecute(wxString::Format("explorer.exe \"%s\"", f.wstring()), wxEXEC_ASYNC);
+        launch_explorer(f, false);
         break;
       }
       case kNew: add_mock(mocks_pane_->ScreenToClient(wxGetMousePosition())); break;
@@ -3296,7 +3327,7 @@ class Sidebar : public wxPanel, public SidebarPanel {
         refresh_specs();
         break;
       case kAdd: add_spec(); break;
-      case kFolder: wxExecute(wxString::Format("explorer.exe \"%s\"", specs_dir(ws_->root()).wstring()), wxEXEC_ASYNC); break;
+      case kFolder: launch_explorer(specs_dir(ws_->root()), false); break;
       default: break;
     }
   }
@@ -5826,7 +5857,7 @@ class Sidebar : public wxPanel, public SidebarPanel {
   }
 
   void reveal_in_explorer(const fs::path& p) {
-    wxExecute(wxString::Format("explorer.exe /select,\"%s\"", p.wstring()), wxEXEC_ASYNC);
+    launch_explorer(p, true);
   }
 
   // A terminal in `dir` (Bruno's "Open in Terminal"): Windows Terminal when it is installed,
@@ -5838,8 +5869,10 @@ class Sidebar : public wxPanel, public SidebarPanel {
     wxLogNull quiet;  // a missing wt.exe is not an error dialog
     wxExecuteEnv env;
     env.cwd = dir.wstring();
-    if (wxExecute("wt.exe -d .", wxEXEC_ASYNC, nullptr, &env) > 0) return;  // "." is env.cwd
-    wxExecute("cmd.exe", wxEXEC_ASYNC | wxEXEC_SHOW_CONSOLE, nullptr, &env);
+    if (const fs::path wt = windows_terminal(); !wt.empty())
+      if (wxExecute(quoted_tool(wt) + " -d .", wxEXEC_ASYNC, nullptr, &env) > 0) return;  // "." is env.cwd
+    if (const fs::path cmd = windows_dir_tool(L"cmd.exe", true); !cmd.empty())
+      wxExecute(quoted_tool(cmd), wxEXEC_ASYNC | wxEXEC_SHOW_CONSOLE, nullptr, &env);
   }
 
   void copy_text(const wxString& s) {
@@ -6404,7 +6437,7 @@ class Sidebar : public wxPanel, public SidebarPanel {
     } else if (id == kClearRecent) {
       forget_workspaces(others);
     } else if (id == kReveal && ws_) {
-      wxExecute(wxString::Format("explorer.exe \"%s\"", ws_->root().wstring()), wxEXEC_ASYNC);
+      launch_explorer(ws_->root(), false);
     } else if (id == kReload && ws_) {
       switch_workspace(ws_->root(), true);
     } else if (id == kCookies) {

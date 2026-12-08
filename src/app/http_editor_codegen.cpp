@@ -24,6 +24,33 @@ bool code_valid_utf8(std::string_view s) {
   return true;
 }
 
+// Text for one comment line: line breaks (CR, LF, VT, FF, NEL, U+2028/9) and other control
+// characters become spaces, so nothing after them runs as code when the snippet is pasted.
+std::string comment_line(std::string_view s) {
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    if (c < 0x20 || c == 0x7F) {
+      o += ' ';
+    } else if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x85) {
+      o += ' ';
+      ++i;
+    } else if (c == 0xE2 && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+               (static_cast<unsigned char>(s[i + 2]) == 0xA8 || static_cast<unsigned char>(s[i + 2]) == 0xA9)) {
+      o += ' ';
+      i += 2;
+    } else {
+      o += s[i];
+    }
+  }
+  return o;
+}
+
+bool has_line_break(const std::string& s) {
+  return std::any_of(s.begin(), s.end(), [](char c) { return c == '\r' || c == '\n' || c == '\0'; });
+}
+
 std::string hex2(unsigned char c) {
   char b[8];
   std::snprintf(b, sizeof b, "%02x", c);
@@ -82,8 +109,14 @@ std::string sh(std::string_view s) {
 
 std::vector<std::pair<std::string, std::string>> sent_headers(const SavedRequest& r) {
   std::vector<std::pair<std::string, std::string>> out;
-  for (size_t i = 0; i < r.http.headers.size(); ++i)
-    if (!r.disabled_headers.count(i)) out.push_back(r.http.headers[i]);
+  for (size_t i = 0; i < r.http.headers.size(); ++i) {
+    if (r.disabled_headers.count(i)) continue;
+    // A header with a line break is refused at send time (Workspace::http_to_send), so code never
+    // carries one: in a generated snippet it could end a comment or a string.
+    const auto& h = r.http.headers[i];
+    if (has_line_break(h.first) || has_line_break(h.second)) continue;
+    out.push_back(h);
+  }
   return out;
 }
 
@@ -524,7 +557,7 @@ std::string powershell(const SavedRequest& r) {
       continue;
     }
     if (std::any_of(shown.begin(), shown.end(), [&](const auto& x) { return iequal(x.first, k); })) {
-      o += "# A second " + k + " header is not possible in a hashtable: only the first is sent.\n";
+      o += "# A second " + comment_line(k) + " header is not possible in a hashtable: only the first is sent.\n";
       continue;
     }
     shown.emplace_back(k, v);

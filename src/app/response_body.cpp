@@ -1,4 +1,5 @@
 #include "app/response_body.h"
+#include "app/offline_html.h"
 #include "app/response_filter.h"
 
 #include <wx/app.h>
@@ -1137,7 +1138,7 @@ bool BodyView::show_html_preview() {
   wxString html = wxString::FromUTF8(page);
   if (html.empty() && !page.empty()) html = wxString::From8BitData(page.data(), page.size());
   if (!html_) {
-    html_ = new wxHtmlWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
+    html_ = new OfflineHtmlWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
     html_->SetBorders(FromDIP(12));
     html_->SetStandardFonts(FromDIP(10), "Segoe UI", "Consolas");
     // Links are not followed (the Preview never fetches anything); hovering shows the target.
@@ -1822,7 +1823,7 @@ void BodyView::show_vis_page() {
     return;
   }
   if (!html_) {
-    html_ = new wxHtmlWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
+    html_ = new OfflineHtmlWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
     html_->SetBorders(FromDIP(12));
     html_->SetStandardFonts(FromDIP(10), "Segoe UI", "Consolas");
     html_->Bind(wxEVT_HTML_LINK_CLICKED, [this](wxHtmlLinkEvent& e) {

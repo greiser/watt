@@ -65,6 +65,7 @@
 #include <thread>
 
 #include "app/autocomp_guard.h"
+#include "app/offline_html.h"
 #include "app/http_editor_codegen.h"
 #include "app/http_editor_cookies.h"
 #include "app/sidebar_cookies.h"
@@ -3346,7 +3347,7 @@ wxWindow* HttpEditor::build_docs_page() {
     const Theme& th = Theme::get();
     mode->select(on ? 1 : 0);
     if (on && !docs_html_) {
-      docs_html_ = new wxHtmlWindow(p, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
+      docs_html_ = new OfflineHtmlWindow(p, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHW_SCROLLBAR_AUTO | wxBORDER_NONE);
       docs_html_->SetBackgroundColour(th.field);
       docs_html_->Bind(wxEVT_HTML_LINK_CLICKED, [](wxHtmlLinkEvent& e) {
         const wxString href = e.GetLinkInfo().GetHref();
